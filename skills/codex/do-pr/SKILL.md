@@ -11,6 +11,10 @@ you patch, you gate, you merge.
 
 ## Constraints — read before doing anything
 
+- Scratch folders: make them with `d=$(mktemp -d)` and leave them; `/tmp` is cleared
+  at reboot. Never chain `rm -rf` into a longer command: when a permission check blocks
+  it, the whole command line is lost.
+
 1. One gate is absolute: **never merge while an unpatched high or critical
    security finding exists in the diff.** You patch those yourself.
 2. Never merge on pending CI. Wait for it to complete.
@@ -223,14 +227,18 @@ exports, DTO mismatches, bad prop and service signatures, and most module wiring
 
 1. Run tests against the Docker stack. Never against a dev server.
 2. Rebuild and restart the affected service. Wait until it reports healthy.
-3. Run the suite.
+3. Run the tests of the changed code, not the full suite: the test files that
+   cover the files this PR and your patches change. `$do-issue` already ran the
+   full local suite, and step 8 requires every CI suite green on the final head.
+   Run a workspace's full suite only when your own patch touches code its other
+   tests share (fixtures, test helpers, config).
 4. If the PR changes behaviour, a test must fail before the change and pass
    after. If no such test exists, write one.
 5. If the PR is low tier and move-only, an existing green suite is sufficient —
    no behaviour was intended to change.
 
-**Do not continue until:** the suite is green in Docker and every behaviour
-change is covered by a test.
+**Do not continue until:** the tests of the changed code are green in Docker and
+every behaviour change is covered by a test.
 
 ## Step 7 — Runtime verify
 
@@ -254,12 +262,21 @@ demands, with no runtime errors.
    gates pass and their fixes are committed and pushed. If the branch is behind
    base, **merge base into the branch**, then repeat the affected review and
    local gates before proceeding. Never rebase a pushed branch.
+   Check for a conflict right before you mark it ready. GitHub starts no CI run
+   on a PR that conflicts with its base, so a CI wait on it never ends (measured
+   2026-11-28, #3165: 28 min of a 48 min merge lost):
+   `gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus`. `UNKNOWN`
+   means GitHub is still computing: ask again after 10 s, up to 6 times.
+   `DIRTY` (conflict) or `BEHIND` → merge base into the branch, resolve, push,
+   and repeat the affected review and local gates.
 2. Mark it ready only now: `gh pr ready <#>`. If it is already ready, preserve
    that state. The repository's `ready_for_review` event starts the full CI jobs
    that were deferred while the PR was a draft.
 3. Wait for the full CI run on the current PR head:
    `gh pr checks <#> --watch --interval 30`. Confirm that the post-ready run has
-   started; a previous green draft run with skipped test jobs is not full CI.
+   started; if no run for the head SHA exists after 3 minutes, stop waiting and
+   read `gh pr view <#> --json mergeStateStatus` (`DIRTY` = a conflict, so
+   GitHub runs no CI: merge base, resolve, push); a previous green draft run with skipped test jobs is not full CI.
    Require every applicable test/E2E job to run and pass. Jobs excluded because
    their workspace is unaffected may remain skipped.
    Record the PR head and base commits associated with that run before waiting.

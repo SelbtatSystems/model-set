@@ -29,6 +29,7 @@ The runner starts you with `claude --print`: single-shot. Your final message end
 - **Wait for work in flight, inside your own turn.** CI, a backgrounded suite, a rebuilding container: wait, read the result, then merge or block. When a wait outlives one Bash call, make the call again — never hand it to a Monitor, a background task or the end of your turn.
 - **Write a sentinel only as your verdict** — on its own line, as the last thing you output. Never narrate one you are not emitting.
 - **Leave the working tree clean.** Before any sentinel, `git status --porcelain` must be empty: commit and push what belongs to the PR, revert what does not. The loop refuses to sync a dirty worktree at the start of its next cycle.
+- **Scratch folders: `mktemp -d`, never `rm -rf`.** Make a scratch folder with `d=$(mktemp -d)` and leave it; `/tmp` is cleared at reboot. The permission check blocks `rm -rf`, and a blocked part blocks the whole command line (4 builds on 2026-11-28 lost a command this way).
 
 ### Reviewer budget and model choice
 
@@ -116,7 +117,9 @@ Discover commands first (`package.json` scripts, `.github/workflows`). For a Typ
 
 Run tests **against the Docker stack, never a dev server** — rebuild + restart the affected service, wait healthy, then test. For a behaviour change, a test must fail before the change and pass after; add one if missing. Low-risk move-only PRs: existing suite green is enough (no behaviour intended).
 
-**Done:** suite green in Docker; every behaviour change covered by a test.
+**Run the tests of the changed code, not the full suite.** `/do-issue` already ran the full local suite before it opened the PR, and CI runs every suite again on the final head before you may merge (step 7). A full local run here repeats both (merge of #3167: 7.5 min started by mistake). Run the test files that cover the files this PR and your patches change, plus the fail-before/pass-after test. Run the full suite of a workspace only when your own patch touches code that workspace's other tests share (fixtures, test helpers, config).
+
+**Done:** the tests of the changed code green in Docker; every behaviour change covered by a test.
 
 ### 6. Runtime verify
 
@@ -130,6 +133,14 @@ High risk → run the domain hand-checks in [`references/risk-playbooks.md`](ref
 
 **Mark the PR ready for review first — before you wait on anything.**
 
+**Check for a conflict first.** GitHub starts no CI run on a PR that conflicts with its base, so a wait on it never ends (measured 2026-11-28, #3165: 28 min of a 48 min merge lost). Ask GitHub; `UNKNOWN` means it is still computing, so ask again:
+
+```bash
+for i in 1 2 3 4 5 6; do s=$(gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus); [ "$s" != UNKNOWN ] && break; sleep 10; done; echo "$s"
+```
+
+`DIRTY` (conflict) or `BEHIND` → merge base into the branch now, resolve, push, and re-run the affected review and local checks. Then mark it ready.
+
 ```bash
 gh pr ready <#>
 ```
@@ -140,7 +151,7 @@ A PR that is already ready (a human opened it, or a previous attempt marked it) 
 
 Wait for CI to **complete** — never merge on pending. Require all green, and the branch up to date with base — if behind, **merge base into the branch** (never rebase a pushed PR branch: the force-push it needs is hook-blocked; matters most for migrations and shared files).
 
-**Hand every CI wait to `ci-waiter` (Haiku).** Start it in the foreground with the worktree path, the PR number and the HEAD SHA you pushed, and wait for its answer: `green`, `red` with each failed job's name and log tail, or `still-running`. Each poll you make yourself re-sends your whole context; the waiter's polls cost a small fraction of that. You read its answer, then diagnose, fix, rerun or merge. The commands below are what the waiter runs — use them yourself only if the waiter cannot start.
+**Hand every CI wait to `ci-waiter` (Haiku).** Start it in the foreground with the worktree path, the PR number and the HEAD SHA you pushed, and wait for its answer: `green`, `red` with each failed job's name and log tail, `still-running`, or `not-found` with the PR's merge state (`DIRTY` = a conflict, so GitHub never started CI: merge base, resolve, push, wait again). Each poll you make yourself re-sends your whole context; the waiter's polls cost a small fraction of that. You read its answer, then diagnose, fix, rerun or merge. The commands below are what the waiter runs — use them yourself only if the waiter cannot start.
 
 **Review the final snapshot.** Any fix or base merge after the reviews invalidates affected reports; complete code/security review of the changed paths and required checks on the final revisions before merging.
 

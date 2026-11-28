@@ -31,7 +31,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Each slice delivers a narrow but COMPLETE path through every layer (schema, API, UI, tests)
 - A completed slice is demoable or verifiable on its own
 - Prefer many thin slices over few thick ones
-- Each slice is sized to fit in a single fresh context window
+- Each slice is sized to fit in a single fresh context window: **at most 6 acceptance criteria and about 15 changed files**. A slice above that, or one that mixes separate concerns (code, a skill, docs), splits in two (ticket 48, 2026-11-28: 7 criteria, 15 files, 3 concerns — 126 min and $19.91 to build, against ~34 min and $2–4 for its siblings)
 - Any prefactoring goes first — "make the change easy, then make the easy change"
 </vertical-slice-rules>
 
@@ -42,6 +42,12 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 3. **Contract** — delete the old form once no caller remains, in an issue blocked by every migrate batch.
 
 When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify issue — green is promised only there.
+
+**A slice that measures CI** (before/after run times, a runner trial) names its measurement plan in **What to build**, because the builder pays for every run in wall time (~20 min each; build of #3168 2026-11-28: 4 runs, 60 of its 91 min):
+
+- the baseline from past runs, when one exists (`gh run list --workflow <name> --json databaseId,createdAt,updatedAt`), so it is not measured again;
+- at most 2 runs the builder starts itself;
+- the workflow's `concurrency:` group: a second run in the same group cancels the first, so runs that must overlap need different refs or inputs; runs that can overlap start together.
 
 ### 4. Quiz the user
 

@@ -38,6 +38,10 @@ The tracker spec — where tickets live, the issue file format, the find-work co
 
 ## Process
 
+- Scratch folders: make them with `d=$(mktemp -d)` and leave them; `/tmp` is cleared
+  at reboot. Never chain `rm -rf` into a longer command: when a permission check blocks
+  it, the whole command line is lost.
+
 ### 1. Select the ticket
 
 If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue and take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it.
@@ -97,7 +101,7 @@ Implement the slice end-to-end through every layer it touches. Hold to the contr
 2. Bug: read `skills/diagnosing-bugs/SKILL.md`.
 3. Domain work: also read `skills/<name>/SKILL.md` for each stack skill the ticket or PRD names (`nodejs-backend-patterns`, `react-best-practices`, …).
 
-Test while you build: after each change, run the affected workspace's typecheck and the one test file you are changing, the same way step 5 runs tests. The full gate runs once, in step 5.
+Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5 — the full local suite, not a subset: the merge agent runs only the tests of the changed code and relies on this run, so a break you find here is yours to fix.
 
 ✓ **Done when:** every acceptance criterion is satisfied by something you built.
 
@@ -170,9 +174,16 @@ Rules for the sections:
 2. Door: write `two-way` when a revert and redeploy undo the change completely. Write `one-way` for a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, or a contract other code now depends on.
 3. Blast radius: name who or what breaks if it goes wrong (one screen, one app, every tenant, payroll). `$do-pr` reads this section and may only raise its risk tier from it.
 
+After the draft checks pass, check for a conflict with `main`, which moved
+while CI ran: `gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus`.
+`UNKNOWN` means GitHub is still computing: ask again after 10 s, up to 6 times.
+`DIRTY` (conflict) or `BEHIND` → merge `origin/main` into the branch (never
+rebase a pushed branch), resolve, re-run step 5's gate on the changed paths,
+push, and wait for the draft checks again.
+
 ✓ **Done when:** local CI passed, the PR exists as a draft, names the ticket and
-has all three body sections, and its applicable draft checks passed. Full remote
-CI belongs to `$do-pr`.
+has all three body sections, its applicable draft checks passed, and it does not
+conflict with `main`. Full remote CI belongs to `$do-pr`.
 
 ### 7. Close the loop in the tracker
 

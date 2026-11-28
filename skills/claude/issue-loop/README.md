@@ -206,7 +206,8 @@ worktree. The before-starting checks above apply to every worktree.
    with the same fetch retry and migration rules as `issue-loop.sh`.
 2. Count startable tickets. Triage runs only when nothing is startable.
 3. Build one ticket with the `issue-loop.sh` build prompt. When the build opens a
-   PR, append it to the PR queue and start the next cycle **at once**.
+   PR, append it to the PR queue, wait `BUILD_WAIT_MINUTES` (default `CYCLE_MINUTES`, 30)
+   so the merge loop keeps up, then start the next cycle (`0` = at once).
 4. Nothing startable: rewrite `NEEDS-HUMAN.md`, wait `CYCLE_MINUTES`, look again.
 
 The loop never calls `/do-pr` and never waits for a PR of its own.
@@ -302,6 +303,7 @@ All `issue-loop.sh` knobs above apply with the same defaults: `MAIN_MODEL` / `PR
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `CYCLE_MINUTES` | `30` | Build loop: wait when nothing is startable. Both: wait after a cycle skipped because GitHub was unreachable |
+| `BUILD_WAIT_MINUTES` | `CYCLE_MINUTES` | Build loop: wait after each successful build, so one merge loop keeps up with two builders. `0` = start the next build at once |
 | `MAX_FAILS` | `3` | Build loop: failed cycles in a row. Merge loop: attempts per PR before parking it |
 | `MERGE_POLL_MINUTES` | `2` | Merge loop: how often it re-reads an empty queue |
 | `LOOP_STATE_DIR` | `~/.local/state/agcore` | Queue, parked and metrics files |
@@ -315,7 +317,8 @@ ledger is not empty; merge or queue those PRs by hand.
 | Banner | Runner | Exit | Action |
 |---|---|---|---|
 | `BUILD LOOP STARTING — <tracker>` / `MERGE LOOP STARTING — <queue>` | both | – | Start |
-| `CYCLE N DONE — next cycle starts now (no merge wait)` | build | – | A build finished |
+| `CYCLE N DONE — waiting Nm so the merge loop keeps up` | build | – | A build finished; it waits `BUILD_WAIT_MINUTES` |
+| `CYCLE N DONE — next cycle starts now (no merge wait)` | build | – | A build finished and `BUILD_WAIT_MINUTES=0` |
 | `MERGE CYCLE N DONE — next PR starts now` | merge | – | One PR attempted |
 | `ALL ISSUES DONE` | build | 0 | Folder worked and every PR of it merged |
 | `FOLDER FINISHED FOR AGENTS — N ticket(s) need a human, M PR(s) parked at a gate, K ready ticket(s) still blocked` | build | 2 | Read `NEEDS-HUMAN.md` |

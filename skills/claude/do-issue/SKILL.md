@@ -15,10 +15,11 @@ The autonomous runner starts you with `claude --print`: single-shot. Your final 
 - **When a wait outlives one Bash call, make the call again.** Never hand the waiting to a Monitor, a background task, or the end of your turn.
 - **Commit as soon as the gate is green.** A committed slice survives any later failure; a verified slice held uncommitted can leave an orphaned migration that blocks the loop until a person repairs it.
 - **Leave the tree clean.** A dirty tree stops the loop's next sync.
+- **Scratch folders: `mktemp -d`, never `rm -rf`.** Make a scratch folder with `d=$(mktemp -d)` and leave it; `/tmp` is cleared at reboot. The permission check blocks `rm -rf`, and a blocked part blocks the whole command line, so `rm -rf /tmp/x && git status && gh pr checks N` loses all three (4 builds on 2026-11-28).
 
 If a job genuinely cannot be waited on, state it as a blocker. The runs behind these rules: [references/incidents.md](references/incidents.md).
 
-Keep delegation bounded: at most two implementation helpers plus one frontend reviewer per ticket. Implementation helpers use Opus (`model: "opus"`) at high effort, work on distinct scopes, and do not launch agents of their own. Reuse an existing helper for follow-up work instead of spawning per file or per finding.
+Keep delegation bounded: at most two implementation helpers plus one frontend reviewer per ticket. **Start independent helpers at the same time** — several Agent calls in one message, each in the foreground — when their scopes do not depend on each other (code and its docs/skill text; backend and frontend against an agreed contract). Starting them one after the other makes you wait for the sum, not the longest (ticket 48: the docs helper waited 55 min for the code helper it did not need). Implementation helpers use Opus (`model: "opus"`) at high effort, work on distinct scopes, and do not launch agents of their own. Reuse an existing helper for follow-up work instead of spawning per file or per finding.
 
 **Three jobs always go to a cheaper helper, never to you.** Every turn of yours re-sends your whole context, so a job you do yourself costs far more than the same job in a small helper:
 
@@ -26,7 +27,7 @@ Keep delegation bounded: at most two implementation helpers plus one frontend re
 - **Browser work** — every `agent-browser` step and every screenshot: `browser-check` (Sonnet 5.5, high) for pass/fail checks, `frontend-review` (Sonnet 5.5, high) for the ticket's browser critique. Never run `agent-browser` or read a screenshot yourself.
 - **Waiting on GitHub** — any CI run or PR check you must wait for: `ci-waiter` (Haiku). Give it the repo path, the PR or run ID and the HEAD SHA; you stay blocked on it, and it answers green, or red with the failed job's log tail. You diagnose and fix. One-shot `gh` commands (`gh pr create`, `gh pr view`) stay with you.
 
-Start these helpers in the foreground and wait for their answer — that is the "wait for everything you start" rule above.
+Start these helpers in the foreground (`run_in_background: false`) and wait for their answer — that is the "wait for everything you start" rule above. Do not read the same files yourself while a researcher works: you pay for the reads twice (build of #3169: 2.5 min of duplicate reads).
 
 The tracker spec — where tickets live, the issue file format, the find-work command, and the triage roles — is defined in `docs/agents/issue-tracker.md` + `docs/agents/triage-labels.md` (reached via the repo's `## Agent skills` block). Read them; this skill does not restate them. If that config is missing, stop and ask the user where the tracker config lives — do not guess a tracker layout.
 
@@ -91,7 +92,7 @@ Implement the slice end-to-end through every layer it touches. Hold to the contr
 - **Bug** → call the Skill tool with "diagnosing-bugs".
 - **Domain work** → also call the Skill tool for each stack skill the ticket or PRD names (`nodejs-backend-patterns`, `react-best-practices`, …).
 
-Test while you build: after each change, run the affected workspace's typecheck and the one test file you are changing, the same way step 5 runs tests. The full gate runs once, in step 5.
+Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5 — the full local suite, not a subset: the merge agent runs only the tests of the changed code and relies on this run, so a break you find here is yours to fix.
 
 ✓ **Done when:** every acceptance criterion is satisfied by something you built.
 
@@ -159,7 +160,17 @@ Ticket: <path to the ticket file>
 - **Door** — two-way when a revert and redeploy undo it completely; one-way when they cannot: a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, a contract other code now depends on.
 - **Blast radius** — who or what breaks if it goes wrong: one screen, one app, every tenant, payroll. `do-pr` reads this section and may only raise its risk tier from it.
 
-✓ **Done when:** the PR exists, names the ticket, and its body has all three sections.
+**Wait for the draft checks** (Static, Build, and the jobs a draft runs) with `ci-waiter`. A red draft check is yours to fix now, not the merge agent's.
+
+**After the draft checks are green, check for a conflict with `main`.** `main` moved while CI ran; a conflict found now costs you a few minutes, found by `/do-pr` it costs a second review. `UNKNOWN` means GitHub is still computing, so ask again:
+
+```bash
+for i in 1 2 3 4 5 6; do s=$(gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus); [ "$s" != UNKNOWN ] && break; sleep 10; done; echo "$s"
+```
+
+`DIRTY` (conflict) or `BEHIND` → merge `origin/main` into the branch (never rebase a pushed branch), resolve, re-run step 5's gate on the changed paths, push, and wait for the draft checks again.
+
+✓ **Done when:** the PR exists, names the ticket, its body has all three sections, its draft checks are green, and it does not conflict with `main`.
 
 ### 7. Close the loop in the tracker
 

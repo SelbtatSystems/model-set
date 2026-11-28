@@ -31,7 +31,7 @@ prompts: `/triage`, `/do-issue`, `/do-pr auto #N`.
 
 | Runner | Does | Argument |
 |---|---|---|
-| `build-loop.sh` | builds only: sync → pick a startable ticket → `/do-issue` → queue the PR → next ticket **at once** | the tracker folder — **required** |
+| `build-loop.sh` | builds only: sync → pick a startable ticket → `/do-issue` → queue the PR → wait `BUILD_WAIT_MINUTES` (30) → next ticket | the tracker folder — **required** |
 | `merge-loop.sh` | merges only: take the queued PR with the fewest attempts, then the oldest → `/do-pr auto #N` → next PR **at once** | none — it serves the queue |
 | `issue-loop.sh` | the old all-in-one row: sync → merge its own PR → triage → build → wait | the tracker folder — **required** |
 
@@ -461,7 +461,8 @@ docs = `docs-loop.sh`, admin = `admin-loop.sh`.
 | `DOCS SATURATED` / `DOCS COMPLETE` / `MAX CYCLES REACHED` | docs | 0 | Not failures. Saturated: two critique passes found nothing. Complete: check that the run wrote a `.final.txt` before you believe it. Give it work or leave it off. |
 
 Non-stop banners you will see: `BUILD LOOP STARTING — <tracker>`, `MERGE LOOP STARTING — <queue>`,
-`CYCLE N DONE — next cycle starts now (no merge wait)`, `CYCLE N DONE — waiting 30m`,
+`CYCLE N DONE — waiting 30m so the merge loop keeps up` (after a build, `BUILD_WAIT_MINUTES`),
+`CYCLE N DONE — next cycle starts now (no merge wait)` (`BUILD_WAIT_MINUTES=0`), `CYCLE N DONE — waiting 30m`,
 `MERGE CYCLE N DONE — next PR starts now`, `MERGE CYCLE N DONE — waiting 5m`.
 
 ### Warnings that are not stops (merge and build loops)

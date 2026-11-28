@@ -29,6 +29,7 @@ The runner starts you with `claude --print`: single-shot. Your final message end
 - **Wait for work in flight, inside your own turn.** CI, a backgrounded suite, a rebuilding container: wait, read the result, then merge or block. When a wait outlives one Bash call, make the call again — never hand it to a Monitor, a background task or the end of your turn.
 - **Write a sentinel only as your verdict** — on its own line, as the last thing you output. Never narrate one you are not emitting.
 - **Leave the working tree clean.** Before any sentinel, `git status --porcelain` must be empty: commit and push what belongs to the PR, revert what does not. The loop refuses to sync a dirty worktree at the start of its next cycle.
+- **Scratch folders: `mktemp -d`, never `rm -rf`.** Make a scratch folder with `d=$(mktemp -d)` and leave it; `/tmp` is cleared at reboot. The permission check blocks `rm -rf`, and a blocked part blocks the whole command line (4 builds on 2026-11-28 lost a command this way).
 
 ### Reviewer budget and model choice
 
@@ -116,7 +117,9 @@ Discover commands first (`package.json` scripts, `.github/workflows`). For a Typ
 
 Run tests **against the Docker stack, never a dev server** — rebuild + restart the affected service, wait healthy, then test. For a behaviour change, a test must fail before the change and pass after; add one if missing. Low-risk move-only PRs: existing suite green is enough (no behaviour intended).
 
-**Done:** suite green in Docker; every behaviour change covered by a test.
+**Run the tests of the changed code, not the full suite.** `/do-issue` already ran the full local suite before it opened the PR, and CI runs every suite again on the final head before you may merge (step 7). A full local run here repeats both (merge of #3167: 7.5 min started by mistake). Run the test files that cover the files this PR and your patches change, plus the fail-before/pass-after test. Run the full suite of a workspace only when your own patch touches code that workspace's other tests share (fixtures, test helpers, config).
+
+**Done:** the tests of the changed code green in Docker; every behaviour change covered by a test.
 
 ### 6. Runtime verify
 

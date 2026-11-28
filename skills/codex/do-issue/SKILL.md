@@ -38,6 +38,10 @@ The tracker spec — where tickets live, the issue file format, the find-work co
 
 ## Process
 
+- Scratch folders: make them with `d=$(mktemp -d)` and leave them; `/tmp` is cleared
+  at reboot. Never chain `rm -rf` into a longer command: when a permission check blocks
+  it, the whole command line is lost.
+
 ### 1. Select the ticket
 
 If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue and take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it.
@@ -97,7 +101,7 @@ Implement the slice end-to-end through every layer it touches. Hold to the contr
 2. Bug: read `skills/diagnosing-bugs/SKILL.md`.
 3. Domain work: also read `skills/<name>/SKILL.md` for each stack skill the ticket or PRD names (`nodejs-backend-patterns`, `react-best-practices`, …).
 
-Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5.
+Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5 — the full local suite, not a subset: the merge agent runs only the tests of the changed code and relies on this run, so a break you find here is yours to fix.
 
 ✓ **Done when:** every acceptance criterion is satisfied by something you built.
 

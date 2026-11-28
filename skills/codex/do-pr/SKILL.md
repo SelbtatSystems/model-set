@@ -11,6 +11,10 @@ you patch, you gate, you merge.
 
 ## Constraints — read before doing anything
 
+- Scratch folders: make them with `d=$(mktemp -d)` and leave them; `/tmp` is cleared
+  at reboot. Never chain `rm -rf` into a longer command: when a permission check blocks
+  it, the whole command line is lost.
+
 1. One gate is absolute: **never merge while an unpatched high or critical
    security finding exists in the diff.** You patch those yourself.
 2. Never merge on pending CI. Wait for it to complete.
@@ -223,14 +227,18 @@ exports, DTO mismatches, bad prop and service signatures, and most module wiring
 
 1. Run tests against the Docker stack. Never against a dev server.
 2. Rebuild and restart the affected service. Wait until it reports healthy.
-3. Run the suite.
+3. Run the tests of the changed code, not the full suite: the test files that
+   cover the files this PR and your patches change. `$do-issue` already ran the
+   full local suite, and step 8 requires every CI suite green on the final head.
+   Run a workspace's full suite only when your own patch touches code its other
+   tests share (fixtures, test helpers, config).
 4. If the PR changes behaviour, a test must fail before the change and pass
    after. If no such test exists, write one.
 5. If the PR is low tier and move-only, an existing green suite is sufficient —
    no behaviour was intended to change.
 
-**Do not continue until:** the suite is green in Docker and every behaviour
-change is covered by a test.
+**Do not continue until:** the tests of the changed code are green in Docker and
+every behaviour change is covered by a test.
 
 ## Step 7 — Runtime verify
 

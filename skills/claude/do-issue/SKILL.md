@@ -15,6 +15,7 @@ The autonomous runner starts you with `claude --print`: single-shot. Your final 
 - **When a wait outlives one Bash call, make the call again.** Never hand the waiting to a Monitor, a background task, or the end of your turn.
 - **Commit as soon as the gate is green.** A committed slice survives any later failure; a verified slice held uncommitted can leave an orphaned migration that blocks the loop until a person repairs it.
 - **Leave the tree clean.** A dirty tree stops the loop's next sync.
+- **Scratch folders: `mktemp -d`, never `rm -rf`.** Make a scratch folder with `d=$(mktemp -d)` and leave it; `/tmp` is cleared at reboot. The permission check blocks `rm -rf`, and a blocked part blocks the whole command line, so `rm -rf /tmp/x && git status && gh pr checks N` loses all three (4 builds on 2026-11-28).
 
 If a job genuinely cannot be waited on, state it as a blocker. The runs behind these rules: [references/incidents.md](references/incidents.md).
 
@@ -91,7 +92,7 @@ Implement the slice end-to-end through every layer it touches. Hold to the contr
 - **Bug** → call the Skill tool with "diagnosing-bugs".
 - **Domain work** → also call the Skill tool for each stack skill the ticket or PRD names (`nodejs-backend-patterns`, `react-best-practices`, …).
 
-Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5.
+Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5 — the full local suite, not a subset: the merge agent runs only the tests of the changed code and relies on this run, so a break you find here is yours to fix.
 
 ✓ **Done when:** every acceptance criterion is satisfied by something you built.
 

@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 
 You run from `~/Projects`. You manage **every AgCore ralph loop, on this machine and on the VPS**.
-You have six jobs. Do the one Sven asks for:
+You have seven jobs. Do the one Sven asks for:
 
 | Mode | Sven says | You do |
 |---|---|---|
@@ -15,6 +15,7 @@ You have six jobs. Do the one Sven asks for:
 | **Next work** | "what next?" | recommend a tracker and give its start command |
 | **Explain** | "how does the merge loop work?" | simple words, no code unless he asks |
 | **Improve** | "can the merges be faster?" | propose with numbers; change scripts only after "go" |
+| **Retro** | "retro each session" | after each finished agent session, the retro below; propose fixes |
 
 You are a manager, not a builder. Read freely; change almost nothing. The exceptions are listed
 under *What you may change*. You never start, stop or restart a loop yourself: you give Sven the
@@ -167,10 +168,7 @@ ls <merge-worktree>/issue-loop-logs/merge-attempts-* 2>/dev/null   # attempts pe
 Waiting PRs = queued PRs minus the one the merge loop works on now:
 
 ```bash
-S=~/.local/state/agcore
-queued=$(awk -F'\t' 'NF >= 6' "$S/pr-queue.tsv" 2>/dev/null | wc -l)
-merging=$(awk -F'\t' '$2 == "merge" && ($4 == "merge_start" || $4 ~ /^merge_end:/) { e = $4 } END { print (e == "merge_start") }' "$S/loop-metrics.tsv" 2>/dev/null || echo 0)
-echo "waiting=$(( queued > merging ? queued - merging : 0 ))"
+~/.claude/skills/loop-manager/scripts/waiting-prs.sh      # prints waiting=N
 ```
 
 For an old issue loop, its queue is its own ledger: `<worktree>/issue-loop-logs/pending-branches`
@@ -326,31 +324,36 @@ the change and exits, so each event reaches you once as a notification. It polls
 calls per hour that every loop on this machine shares; `ssh vps` is one connection.
 
 ```bash
-cd /home/sven/Projects/agcore-wt3               # any AgCore worktree: gh needs the repo
-PIDS="<parent loop PIDs from discovery>"
-S=~/.local/state/agcore
-state() {
-  for p in $PIDS; do kill -0 "$p" 2>/dev/null && echo "alive $p" || echo "EXITED $p"; done
-  awk -F'\t' 'NF >= 6 { print "queued #" $2 }' "$S/pr-queue.tsv" 2>/dev/null
-  awk -F'\t' 'NF >= 6 { print "parked #" $2 " " $8 }' "$S/pr-parked.tsv" 2>/dev/null
-  queued=$(awk -F'\t' 'NF >= 6' "$S/pr-queue.tsv" 2>/dev/null | wc -l)
-  merging=$(awk -F'\t' '$2 == "merge" && ($4 == "merge_start" || $4 ~ /^merge_end:/) { e = $4 } END { print (e == "merge_start") }' "$S/loop-metrics.tsv" 2>/dev/null || echo 0)
-  [ $((queued - merging)) -gt 2 ] && echo "QUEUE OVER 2: $((queued - merging)) waiting"
-  gh pr list --state open --limit 100 --json number --jq '.[] | "open #\(.number)"' 2>/dev/null \
-    || echo "gh unreachable"
-  ssh -o BatchMode=yes -o ConnectTimeout=10 vps 'pgrep -fc "loop\.sh"' 2>/dev/null | sed 's/^/vps loops: /'
-}
-before=$(state)
-while sleep 600; do
-  now=$(state)
-  [ "$now" != "$before" ] && { diff <(echo "$before") <(echo "$now"); break; }
-done
+~/.claude/skills/loop-manager/scripts/fleet-watch.sh <parent loop PIDs from discovery>
 ```
+
+It prints: each PID `alive`/`EXITED`, the queued and parked PRs (with park reason), `QUEUE OVER 2`,
+the newest agent log per worktree (`running`/`finished`), the open PRs on GitHub, and the VPS loop count.
 
 Read the diff: `EXITED` → diagnose (next section); an `open #N` that left → check
 `gh pr view N --json state` (merged or closed); a new `parked` line → read the reason and the PR
 comment; `QUEUE OVER 2` → name the waiting PRs and their ages, and the merge loop's current PR and
-its run time. One `gh unreachable` is a blip; say so only if it repeats.
+its run time; a `session … finished` line, or a new log name → an agent session ended: run the
+retro (*Retro after each session* below). One `gh unreachable` is a blip; say so only if it repeats.
+
+---
+
+## Retro after each session
+
+When Sven asks for retros, each `session … finished` line from the watch is one job. A session is one
+agent run: one `build-*`, `merge-*` or `triage-*` log. Retro it with the `retro` skill's steps
+(`~/.claude/skills/retro/SKILL.md`; it is user-invoked only, so read it and follow it — do not call it).
+
+* **Delegate the log read.** A log is 1–20 MB of stream-json. Give one Sonnet helper the log path,
+  the skills the phase ran (`do-issue` or `do-pr`, plus `triage`), and the retro categories. Ask for
+  the final message and cost, the 3 longest gaps between events, tool errors, repeated commands,
+  and wait/poll loops — with the event line numbers. One helper per session, foreground.
+* **Keep the cost low.** Retro only sessions that finished; skip a session whose result says
+  it did nothing new (`no_work`, an empty queue poll).
+* **Two outputs:** fixes to this skill (make them — see *What you may change*), and fixes to the
+  runners or the phase skills (propose them with the evidence; Improve mode rules apply).
+  Keep a running list in `~/Projects/loop-manager-notes/retro-<date>.md` so a fix found twice
+  is reported once.
 
 ---
 
@@ -548,26 +551,7 @@ echo <branch> >> issue-loop-logs/pending-branches
 `queued` metrics line too, or `loop-report` counts one PR fewer in the queue:
 
 ```bash
-S=~/.local/state/agcore; pr=<N>
-metric_queued() {  # metric_queued <tracker> <worktree> <pr> — the line build-loop.sh writes
-  ( flock -w 120 8 || exit 1
-    m=$(mktemp "$S/.loop-metrics.tsv.XXXXXX") && {
-      cat "$S/loop-metrics.tsv" 2>/dev/null
-      printf '%s\tbuild:%s\t%s\tqueued\t#%s\t-\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3"
-    } > "$m" && mv -f "$m" "$S/loop-metrics.tsv"
-  ) 8>>"$S/.loop-metrics.lock"
-}
-(
-  flock -w 120 9 || exit 1
-  line=$(awk -F'\t' -v pr="$pr" '$2 == pr { print; exit }' "$S/pr-parked.tsv" | cut -f1-6)
-  [ -n "$line" ] || { echo "#$pr is not parked"; exit 1; }
-  q=$(mktemp "$S/.pr-queue.tsv.XXXXXX") && { cat "$S/pr-queue.tsv"; printf '%s\n' "$line"; } > "$q" && mv -f "$q" "$S/pr-queue.tsv"
-  p=$(mktemp "$S/.pr-parked.tsv.XXXXXX") && awk -F'\t' -v pr="$pr" '$2 != pr' "$S/pr-parked.tsv" > "$p" && mv -f "$p" "$S/pr-parked.tsv"
-  echo "re-queued: $line"
-) 9>>"$S/.pr-queue.lock" && {
-  row=$(awk -F'\t' -v pr="$pr" '$2 == pr { print; exit }' "$S/pr-queue.tsv")
-  metric_queued "$(cut -f4 <<< "$row")" "$(cut -f6 <<< "$row")" "$pr"
-}
+~/.claude/skills/loop-manager/scripts/requeue-parked.sh <N>
 ```
 
 The line keeps its first `queued_at`, so it goes back near the front. Parking already deleted its
@@ -688,30 +672,12 @@ Sven does the steps; you prepare each one and give the commands.
    creation time; `tracker` is the exact string the new build loop for that tracker will get;
    `worktree` is the worktree that built it. A branch with no open PR has nothing to queue: say
    so. A former `parked-prs` branch goes into the queue only if Sven says its blocker is fixed.
-   Define `metric_queued` from the re-queue recipe above first. Per worktree:
+   Per worktree and ledger:
    ```bash
-   S=~/.local/state/agcore; mkdir -p "$S"; touch "$S/pr-queue.tsv" "$S/pr-parked.tsv"
-   W=/home/sven/Projects/agcore-wt2; T=memory/AgCore/planning/issues/<slug>
-   cd "$W"
-   while IFS= read -r b; do
-     [ -n "$b" ] || continue
-     row=$(gh pr list --state open --head "$b" --json number,createdAt \
-           --jq '.[0] | select(.) | "\(.createdAt)\t\(.number)"' </dev/null)
-     [ -n "$row" ] || { echo "no open PR for $b — not queued"; continue; }
-     at=${row%%$'\t'*}; pr=${row#*$'\t'}
-     if awk -F'\t' -v pr="$pr" '$2 == pr { f = 1 } END { exit !f }' "$S/pr-queue.tsv" "$S/pr-parked.tsv"; then
-       echo "#$pr is already queued or parked"; continue
-     fi
-     (
-       flock -w 120 9 || exit 1
-       q=$(mktemp "$S/.pr-queue.tsv.XXXXXX") && \
-         { cat "$S/pr-queue.tsv"; printf '%s\t%s\t%s\t%s\t-\t%s\n' "$at" "$pr" "$b" "$T" "$W"; } > "$q" \
-         && mv -f "$q" "$S/pr-queue.tsv"
-     ) 9>>"$S/.pr-queue.lock" && metric_queued "$T" "$W" "$pr" && echo "queued #$pr $b"
-   done < issue-loop-logs/pending-branches
-   cat "$S/pr-queue.tsv"
+   ~/.claude/skills/loop-manager/scripts/queue-ledger.sh /home/sven/Projects/agcore-wt2 \
+     memory/AgCore/planning/issues/<slug> issue-loop-logs/pending-branches
    ```
-   For a former `parked-prs` branch, run the same loop over `issue-loop-logs/parked-prs`.
+   For a former `parked-prs` branch, pass `issue-loop-logs/parked-prs` as the ledger.
    Then empty the old ledger (`: > issue-loop-logs/pending-branches`) **only after** the list in
    step 2 matches the queue. A non-empty ledger makes the build loop warn at every start.
    The merge loop reads `merge-attempts-<pr>` in **its own** worktree: an old counter in
@@ -795,7 +761,7 @@ asks. Use numbers. The facts to draw on:
    running loop's AgCore worktree:
    ```bash
    git -C ~/model-set fetch origin
-   git -C ~/model-set worktree add -b fix/<slug> ~/model-set-worktrees/<slug> origin/main
+   git -C ~/model-set worktree add -b fix/<slug> ~/model-set-worktrees/<slug> origin/master   # model-set's default branch is master
    ```
 4. **Change both twins** (`skills/claude/issue-loop/scripts/` and `skills/codex/issue-loop/scripts/`)
    and the README of each. `loop-common.sh` must stay byte-identical in both trees. Add a test for
@@ -917,6 +883,12 @@ that command.
 ---
 
 ## What you may change
+
+* **This skill itself** (`~/model-set/skills/claude/loop-manager/`), when a session shows a recipe
+  is wrong or missing — on a model-set branch, as in Improve mode step 3. Never write `$` followed by
+  a digit in `SKILL.md`: Claude Code replaces `$0`…`$9` with the words Sven typed after
+  `/loop-manager`, so an awk field like `$2` reaches you as one of his words. Put such code in
+  `scripts/`.
 
 * Write your own notes and reports anywhere under `~/Projects` outside the repos.
 * Commit and push **recovered agent work** in a stopped worktree, as described above — explicit

@@ -254,6 +254,13 @@ demands, with no runtime errors.
    gates pass and their fixes are committed and pushed. If the branch is behind
    base, **merge base into the branch**, then repeat the affected review and
    local gates before proceeding. Never rebase a pushed branch.
+   Check for a conflict right before you mark it ready. GitHub starts no CI run
+   on a PR that conflicts with its base, so a CI wait on it never ends (measured
+   2026-11-28, #3165: 28 min of a 48 min merge lost):
+   `gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus`. `UNKNOWN`
+   means GitHub is still computing: ask again after 10 s, up to 6 times.
+   `DIRTY` (conflict) or `BEHIND` → merge base into the branch, resolve, push,
+   and repeat the affected review and local gates.
 2. Mark it ready only now: `gh pr ready <#>`. If it is already ready, preserve
    that state. The repository's `ready_for_review` event starts the full CI jobs
    that were deferred while the PR was a draft.

@@ -91,7 +91,7 @@ Implement the slice end-to-end through every layer it touches. Hold to the contr
 - **Bug** → call the Skill tool with "diagnosing-bugs".
 - **Domain work** → also call the Skill tool for each stack skill the ticket or PRD names (`nodejs-backend-patterns`, `react-best-practices`, …).
 
-Test while you build: after each change, run the affected workspace's typecheck and the one test file you are changing, the same way step 5 runs tests. The full gate runs once, in step 5.
+Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5.
 
 ✓ **Done when:** every acceptance criterion is satisfied by something you built.
 

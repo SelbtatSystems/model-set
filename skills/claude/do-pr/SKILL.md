@@ -130,6 +130,14 @@ High risk → run the domain hand-checks in [`references/risk-playbooks.md`](ref
 
 **Mark the PR ready for review first — before you wait on anything.**
 
+**Check for a conflict first.** GitHub starts no CI run on a PR that conflicts with its base, so a wait on it never ends (measured 2026-11-28, #3165: 28 min of a 48 min merge lost). Ask GitHub; `UNKNOWN` means it is still computing, so ask again:
+
+```bash
+for i in 1 2 3 4 5 6; do s=$(gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus); [ "$s" != UNKNOWN ] && break; sleep 10; done; echo "$s"
+```
+
+`DIRTY` (conflict) or `BEHIND` → merge base into the branch now, resolve, push, and re-run the affected review and local checks. Then mark it ready.
+
 ```bash
 gh pr ready <#>
 ```

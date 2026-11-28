@@ -16,8 +16,8 @@ The default limit is 60 minutes.
 How to wait:
 
 - `cd` to the repository path first.
-- Find the run if you only have a PR: `gh pr checks <PR> --json name,state,link 2>/dev/null`
-  or `gh run list --commit <SHA> --json databaseId,name,status,conclusion`.
+- Find the run if you only have a PR: `gh run list --commit <SHA> --json databaseId,name,status,conclusion`.
+  (`gh pr checks` has no `--json` in gh 2.46: it fails with "unknown flag".)
   Only runs for the given SHA count.
 - Wait with `gh run watch <run-id> --interval 30 --exit-status 2>&1 | tail -5`, or
   `gh pr checks <PR> --watch --interval 30 2>&1 | tail -15`. **Always `--interval 30`**:

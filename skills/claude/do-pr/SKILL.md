@@ -133,6 +133,8 @@ High risk → run the domain hand-checks in [`references/risk-playbooks.md`](ref
 
 **Mark the PR ready for review first — before you wait on anything.**
 
+**Push once before ready.** Commit the base merge and the review fixes locally, and push them together in one push, right before the conflict check below. The reviewers read the worktree, so they need no push. Each push starts a Deploy tool run (4 shards on the runner pool, ~20 min) and the next push cancels it; the cancelled shards can still fill the laptop pool when the next run chooses its runner, so that run goes to GitHub-hosted runners (#3176, 2026-11-28: three red attempts on hosted runners, ~77 min lost). Exceptions: a high/critical security patch is pushed as layer 3 says, and a conflict found below is merged and pushed.
+
 **Check for a conflict first.** GitHub starts no CI run on a PR that conflicts with its base, so a wait on it never ends (measured 2026-11-28, #3165: 28 min of a 48 min merge lost). Ask GitHub; `UNKNOWN` means it is still computing, so ask again:
 
 ```bash

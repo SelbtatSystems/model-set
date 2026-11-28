@@ -28,14 +28,18 @@ How to wait:
   `DIRTY` there means the PR conflicts with its base: GitHub runs no CI on it.
 - One Bash call stops at about 9 minutes. A call that times out is not a result:
   make the same call again until the run is finished or the time limit is reached.
+- Run one watch at a time: wait for one call to end before you start the next.
 - Do not think about the code. Do not read files. Only wait and collect.
 
 When it ends, collect:
 
 - **Green:** the names of the checks that passed.
-- **Red:** for each failed job: its name, its URL, and the last 60 lines of its log
-  (`gh run view <run-id> --log-failed 2>&1 | tail -60`). Remove any line that looks
-  like a token or a password.
+- **Red:** for each failed job: its name, its URL, the runner it ran on, and the last
+  60 lines of its log. Runner and job IDs:
+  `gh api repos/{owner}/{repo}/actions/runs/<run-id>/jobs --jq '.jobs[]|select(.conclusion=="failure")|"\(.id) \(.name) runner=\(.runner_name)"'`.
+  Log: `gh run view <run-id> --log-failed 2>&1 | tail -60`. If that prints nothing
+  (it often does), use `gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs 2>&1 | grep -E 'FAIL|Error|AssertionError' -A6 | tail -60`.
+  Remove any line that looks like a token or a password.
 - **Still running** at the limit: what is still pending and for how long.
 
 Answer in this form and nothing else:
@@ -43,7 +47,7 @@ Answer in this form and nothing else:
 ```
 CI: green | red | still-running | cancelled | not-found
 SHA: <sha>   run(s): <ids>
-<for red: one block per failed job — name, URL, log tail>
+<for red: one block per failed job — name, URL, runner, log tail>
 <for still-running: pending jobs and minutes waited>
 <for not-found: merge state, draft yes/no, PR head SHA>
 ```

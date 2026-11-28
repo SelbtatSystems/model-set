@@ -232,6 +232,11 @@ exports, DTO mismatches, bad prop and service signatures, and most module wiring
    full local suite, and step 8 requires every CI suite green on the final head.
    Run a workspace's full suite only when your own patch touches code its other
    tests share (fixtures, test helpers, config).
+   Deploy tool (`infrastructure/deploy`): run test classes, not test files
+   (`infrastructure/deploy/tests/run-tests.sh -k <Class>`). One file takes 9–12
+   min on the stand-in stack, and the 4 CI shards run every file on each push.
+   Give the command a 10-minute timeout. Stop a test run by its PID, never with
+   `pkill -f` (the pattern matches your own shell).
 4. If the PR changes behaviour, a test must fail before the change and pass
    after. If no such test exists, write one.
 5. If the PR is low tier and move-only, an existing green suite is sufficient —
@@ -288,7 +293,15 @@ demands, with no runtime errors.
    Require every applicable test/E2E job to run and pass. Jobs excluded because
    their workspace is unaffected may remain skipped.
    Record the PR head and base commits associated with that run before waiting.
-   Inspect a failed job before retrying. If the failure is transient and both
+   Inspect a failed job before retrying.
+   Check the failed job's runner first (`gh api
+   repos/{owner}/{repo}/actions/runs/<id>/jobs`, field `runner_name`). AgCore
+   sends every rerun attempt to GitHub-hosted runners
+   (`scripts/ci-runner-choice.sh:114`), so a timing or load red that only hosted
+   runners produce stays red on any rerun (#3176: three red attempts). Do not
+   rerun it, and never merge past a red PR check: a fresh run on the pool is not
+   the PR's check. Treat it as a red check that needs the owner (autonomous:
+   `<<<MERGE_BLOCKED #N ci:hosted-only-red <test>>>>`). If the failure is transient and both
    commits are unchanged, use `gh run rerun <run-id> --failed` once; diagnose a
    repeat instead of retrying until green. This reruns whole failed jobs and
    their dependants, not individual failed tests. If a fix or base merge changes

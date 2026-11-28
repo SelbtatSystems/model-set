@@ -2,9 +2,10 @@
 # ──────────────────────────────────────────────────────────────
 # build loop (ralph loop over ONE tracker folder, builds only):
 #   each cycle: ff worktree to main → TRIAGE only if nothing is startable →
-#   BUILD the next startable ticket (do-issue) → queue its PR → next cycle AT ONCE
+#   BUILD the next startable ticket (do-issue) → queue its PR → wait BUILD_WAIT_MINUTES
 # No merge phase: merge-loop.sh merges the queued PRs of every build loop, oldest first.
-# Waits CYCLE_MINUTES only when nothing is startable. A blocker counts as done only once
+# Waits BUILD_WAIT_MINUTES (default CYCLE_MINUTES; 0 = none) after each build, and
+# CYCLE_MINUTES when nothing is startable. A blocker counts as done only once
 # its PR has merged (the merged-blocker rule), so the loop never builds on unmerged code.
 # stops on: folder finished (nothing startable, nothing to triage, no PR of this tracker
 #           queued), an unexpected state, touch .issue-loop-stop, Ctrl-C.
@@ -36,6 +37,10 @@ cd "$REPO_ROOT" || exit 1
 PRETTY_SCRIPT="$SCRIPT_DIR/pretty-stream.py"
 # shellcheck source=loop-common.sh
 . "$SCRIPT_DIR/loop-common.sh"
+# Wait after each successful build, so one merge loop keeps up with two builders
+# (Sven, 2026-11-28). 0 = start the next build at once.
+BUILD_WAIT_MINUTES="${BUILD_WAIT_MINUTES:-$CYCLE_MINUTES}"
+case "$BUILD_WAIT_MINUTES" in ""|*[!0-9]*) echo "BUILD_WAIT_MINUTES must be a whole number of minutes" >&2; exit 1 ;; esac
 # shellcheck source=loop-agent.sh
 . "$SCRIPT_DIR/loop-agent.sh"
 
@@ -447,7 +452,7 @@ net_fails=0
 BUILT_BRANCHES=""
 banner "BUILD LOOP STARTING — ${TRACKER_DIR}"
 log "worktree: ${B}$(pwd)${R}"   # printed loudly: starting in the wrong worktree is easy to miss
-log "idle wait=${CYCLE_MINUTES}m  base=${BASE_BRANCH}  main=${MAIN_BRANCH}"
+log "idle wait=${CYCLE_MINUTES}m  wait after a build=${BUILD_WAIT_MINUTES}m  base=${BASE_BRANCH}  main=${MAIN_BRANCH}"
 log "queue: ${PR_QUEUE}  (merge-loop.sh merges it; this loop never calls do-pr)"
 agent_banner_lines
 log "stop gracefully: ${B}touch ${STOP_FILE}${R}"
@@ -497,7 +502,12 @@ while :; do
     case "$brc" in
       0) fails=0
          check_stop
-         banner "CYCLE $cycle DONE — next cycle starts now (no merge wait)"
+         if [ "$BUILD_WAIT_MINUTES" -gt 0 ]; then
+           banner "CYCLE $cycle DONE — waiting ${BUILD_WAIT_MINUTES}m so the merge loop keeps up"
+           countdown $((BUILD_WAIT_MINUTES*60)) "until cycle $((cycle+1))"
+         else
+           banner "CYCLE $cycle DONE — next cycle starts now (no merge wait)"
+         fi
          continue ;;
       5) write_needs_human; nothing_to_build "$triaged" ;;
       4) fails=$((fails+1))

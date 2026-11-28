@@ -351,7 +351,7 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
     def test_build_queues_its_pr_and_next_cycle_builds_without_waiting(self):
         self.ticket("01-alpha.md", "ready-for-agent")
         self.ticket("02-beta.md", "ready-for-agent")
-        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="0")
         self.assertEqual(rc, 0, self.output)
         self.assertEqual([c["phase"] for c in self.agents], ["build", "build"], self.output)
         self.assertEqual(self.sleeps_before(1), 0, "second build waited")
@@ -366,6 +366,24 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.assertNotIn("ALL ISSUES DONE", self.output)
         self.assertFalse(any("do-pr" in c["prompt"] for c in self.agents))
         self.assertFalse(any(a[:2] == ["pr", "merge"] for a in self.gh))
+
+    def test_build_waits_build_wait_minutes_after_a_build_by_default(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.ticket("02-beta.md", "ready-for-agent")
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)
+        self.assertEqual(rc, 0, self.output)
+        # The stop file lands during the post-build wait, so the second ticket is not built.
+        self.assertEqual([c["phase"] for c in self.agents], ["build"], self.output)
+        self.assertEqual([r[1] for r in self.rows("pr-queue.tsv")], ["10"])
+        self.assertIn("waiting 1m so the merge loop keeps up", self.output)
+        self.assertIn("STOP REQUESTED", self.output)
+
+    def test_build_wait_minutes_rejects_a_non_number(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", BUILD_WAIT_MINUTES="soon")
+        self.assertEqual(rc, 1, self.output)
+        self.assertIn("BUILD_WAIT_MINUTES must be a whole number", self.output)
+        self.assertEqual(self.agents, [], self.output)
 
     def test_build_prompt_is_issue_loop_prompt_plus_one_not_done_line(self):
         self.ticket("01-alpha.md", "ready-for-agent")
@@ -386,7 +404,7 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.ticket("03-gamma.md", "ready-for-agent")
         self.pr(5, "feature/01-alpha")
         self.queue(("2026-11-27T09:00:00Z", 5, "feature/01-alpha", "tracker", "01-alpha.md", self.wt1))
-        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="0")
         self.assertEqual(rc, 0, self.output)
         first = self.agents[0]["prompt"]
         self.assertTrue(first.endswith(" Treat these tickets as NOT done, their PR has not merged: 01-alpha.md."), first)
@@ -511,7 +529,7 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
 
     def test_metrics_lines_for_build_queue_and_idle(self):
         self.ticket("01-alpha.md", "ready-for-agent")
-        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="0"), 0, self.output)
         rows = self.metrics()
         self.assertTrue(all(len(r) == 6 for r in rows), rows)
         self.assertTrue(all(r[1] == "build:tracker" and r[2] == str(self.wt1) for r in rows), rows)

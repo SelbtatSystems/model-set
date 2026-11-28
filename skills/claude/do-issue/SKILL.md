@@ -159,7 +159,15 @@ Ticket: <path to the ticket file>
 - **Door** — two-way when a revert and redeploy undo it completely; one-way when they cannot: a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, a contract other code now depends on.
 - **Blast radius** — who or what breaks if it goes wrong: one screen, one app, every tenant, payroll. `do-pr` reads this section and may only raise its risk tier from it.
 
-✓ **Done when:** the PR exists, names the ticket, and its body has all three sections.
+**After the draft checks are green, check for a conflict with `main`.** `main` moved while CI ran; a conflict found now costs you a few minutes, found by `/do-pr` it costs a second review. `UNKNOWN` means GitHub is still computing, so ask again:
+
+```bash
+for i in 1 2 3 4 5 6; do s=$(gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus); [ "$s" != UNKNOWN ] && break; sleep 10; done; echo "$s"
+```
+
+`DIRTY` (conflict) or `BEHIND` → merge `origin/main` into the branch (never rebase a pushed branch), resolve, re-run step 5's gate on the changed paths, push, and wait for the draft checks again.
+
+✓ **Done when:** the PR exists, names the ticket, its body has all three sections, its draft checks are green, and it does not conflict with `main`.
 
 ### 7. Close the loop in the tracker
 

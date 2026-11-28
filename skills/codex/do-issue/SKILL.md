@@ -170,9 +170,16 @@ Rules for the sections:
 2. Door: write `two-way` when a revert and redeploy undo the change completely. Write `one-way` for a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, or a contract other code now depends on.
 3. Blast radius: name who or what breaks if it goes wrong (one screen, one app, every tenant, payroll). `$do-pr` reads this section and may only raise its risk tier from it.
 
+After the draft checks pass, check for a conflict with `main`, which moved
+while CI ran: `gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus`.
+`UNKNOWN` means GitHub is still computing: ask again after 10 s, up to 6 times.
+`DIRTY` (conflict) or `BEHIND` → merge `origin/main` into the branch (never
+rebase a pushed branch), resolve, re-run step 5's gate on the changed paths,
+push, and wait for the draft checks again.
+
 ✓ **Done when:** local CI passed, the PR exists as a draft, names the ticket and
-has all three body sections, and its applicable draft checks passed. Full remote
-CI belongs to `$do-pr`.
+has all three body sections, its applicable draft checks passed, and it does not
+conflict with `main`. Full remote CI belongs to `$do-pr`.
 
 ### 7. Close the loop in the tracker
 

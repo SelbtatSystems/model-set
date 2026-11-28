@@ -22,6 +22,10 @@ How to wait:
 - Wait with `gh run watch <run-id> --interval 30 --exit-status 2>&1 | tail -5`, or
   `gh pr checks <PR> --watch --interval 30 2>&1 | tail -15`. **Always `--interval 30`**:
   every refresh is a call against a shared API quota.
+- **No run after 3 minutes → stop.** If no run for the given SHA exists after 3 minutes
+  (6 checks, 30 s apart), do not keep waiting: GitHub may never start one. Collect
+  `gh pr view <PR> --json mergeStateStatus,isDraft,headRefOid` and answer `not-found`.
+  `DIRTY` there means the PR conflicts with its base: GitHub runs no CI on it.
 - One Bash call stops at about 9 minutes. A call that times out is not a result:
   make the same call again until the run is finished or the time limit is reached.
 - Do not think about the code. Do not read files. Only wait and collect.
@@ -41,4 +45,5 @@ CI: green | red | still-running | cancelled | not-found
 SHA: <sha>   run(s): <ids>
 <for red: one block per failed job — name, URL, log tail>
 <for still-running: pending jobs and minutes waited>
+<for not-found: merge state, draft yes/no, PR head SHA>
 ```

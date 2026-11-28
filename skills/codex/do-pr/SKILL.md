@@ -266,7 +266,9 @@ demands, with no runtime errors.
    that were deferred while the PR was a draft.
 3. Wait for the full CI run on the current PR head:
    `gh pr checks <#> --watch --interval 30`. Confirm that the post-ready run has
-   started; a previous green draft run with skipped test jobs is not full CI.
+   started; if no run for the head SHA exists after 3 minutes, stop waiting and
+   read `gh pr view <#> --json mergeStateStatus` (`DIRTY` = a conflict, so
+   GitHub runs no CI: merge base, resolve, push); a previous green draft run with skipped test jobs is not full CI.
    Require every applicable test/E2E job to run and pass. Jobs excluded because
    their workspace is unaffected may remain skipped.
    Record the PR head and base commits associated with that run before waiting.

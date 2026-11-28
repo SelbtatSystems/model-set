@@ -148,7 +148,7 @@ A PR that is already ready (a human opened it, or a previous attempt marked it) 
 
 Wait for CI to **complete** — never merge on pending. Require all green, and the branch up to date with base — if behind, **merge base into the branch** (never rebase a pushed PR branch: the force-push it needs is hook-blocked; matters most for migrations and shared files).
 
-**Hand every CI wait to `ci-waiter` (Haiku).** Start it in the foreground with the worktree path, the PR number and the HEAD SHA you pushed, and wait for its answer: `green`, `red` with each failed job's name and log tail, or `still-running`. Each poll you make yourself re-sends your whole context; the waiter's polls cost a small fraction of that. You read its answer, then diagnose, fix, rerun or merge. The commands below are what the waiter runs — use them yourself only if the waiter cannot start.
+**Hand every CI wait to `ci-waiter` (Haiku).** Start it in the foreground with the worktree path, the PR number and the HEAD SHA you pushed, and wait for its answer: `green`, `red` with each failed job's name and log tail, `still-running`, or `not-found` with the PR's merge state (`DIRTY` = a conflict, so GitHub never started CI: merge base, resolve, push, wait again). Each poll you make yourself re-sends your whole context; the waiter's polls cost a small fraction of that. You read its answer, then diagnose, fix, rerun or merge. The commands below are what the waiter runs — use them yourself only if the waiter cannot start.
 
 **Review the final snapshot.** Any fix or base merge after the reviews invalidates affected reports; complete code/security review of the changed paths and required checks on the final revisions before merging.
 

@@ -26,7 +26,7 @@ Keep delegation bounded: at most two implementation helpers plus one frontend re
 - **Browser work** — every `agent-browser` step and every screenshot: `browser-check` (Sonnet 5.5, high) for pass/fail checks, `frontend-review` (Sonnet 5.5, high) for the ticket's browser critique. Never run `agent-browser` or read a screenshot yourself.
 - **Waiting on GitHub** — any CI run or PR check you must wait for: `ci-waiter` (Haiku). Give it the repo path, the PR or run ID and the HEAD SHA; you stay blocked on it, and it answers green, or red with the failed job's log tail. You diagnose and fix. One-shot `gh` commands (`gh pr create`, `gh pr view`) stay with you.
 
-Start these helpers in the foreground and wait for their answer — that is the "wait for everything you start" rule above.
+Start these helpers in the foreground (`run_in_background: false`) and wait for their answer — that is the "wait for everything you start" rule above. Do not read the same files yourself while a researcher works: you pay for the reads twice (build of #3169: 2.5 min of duplicate reads).
 
 The tracker spec — where tickets live, the issue file format, the find-work command, and the triage roles — is defined in `docs/agents/issue-tracker.md` + `docs/agents/triage-labels.md` (reached via the repo's `## Agent skills` block). Read them; this skill does not restate them. If that config is missing, stop and ask the user where the tracker config lives — do not guess a tracker layout.
 
@@ -158,6 +158,8 @@ Ticket: <path to the ticket file>
 - **Evidence** — show the exact test that failed before and passes after (its name and command), or the output; a screenshot when the change is visual and you have one.
 - **Door** — two-way when a revert and redeploy undo it completely; one-way when they cannot: a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, a contract other code now depends on.
 - **Blast radius** — who or what breaks if it goes wrong: one screen, one app, every tenant, payroll. `do-pr` reads this section and may only raise its risk tier from it.
+
+**Wait for the draft checks** (Static, Build, and the jobs a draft runs) with `ci-waiter`. A red draft check is yours to fix now, not the merge agent's.
 
 **After the draft checks are green, check for a conflict with `main`.** `main` moved while CI ran; a conflict found now costs you a few minutes, found by `/do-pr` it costs a second review. `UNKNOWN` means GitHub is still computing, so ask again:
 

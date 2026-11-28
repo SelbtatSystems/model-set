@@ -29,7 +29,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Each slice delivers a narrow but COMPLETE path through every layer (schema, API, UI, tests)
 - A completed slice is demoable or verifiable on its own
 - Prefer many thin slices over few thick ones
-- Each slice is sized to fit in a single fresh context window
+- Each slice is sized to fit in a single fresh context window: **at most 6 acceptance criteria and about 15 changed files**. A slice above that, or one that mixes separate concerns (code, a skill, docs), splits in two (ticket 48, 2026-11-28: 7 criteria, 15 files, 3 concerns — 126 min and $19.91 to build, against ~34 min and $2–4 for its siblings)
 - Any prefactoring goes first — "make the change easy, then make the easy change"
 </vertical-slice-rules>
 

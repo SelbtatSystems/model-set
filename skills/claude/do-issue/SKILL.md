@@ -18,7 +18,7 @@ The autonomous runner starts you with `claude --print`: single-shot. Your final 
 
 If a job genuinely cannot be waited on, state it as a blocker. The runs behind these rules: [references/incidents.md](references/incidents.md).
 
-Keep delegation bounded: at most two implementation helpers plus one frontend reviewer per ticket. Implementation helpers use Opus (`model: "opus"`) at high effort, work on distinct scopes, and do not launch agents of their own. Reuse an existing helper for follow-up work instead of spawning per file or per finding.
+Keep delegation bounded: at most two implementation helpers plus one frontend reviewer per ticket. **Start independent helpers at the same time** — several Agent calls in one message, each in the foreground — when their scopes do not depend on each other (code and its docs/skill text; backend and frontend against an agreed contract). Starting them one after the other makes you wait for the sum, not the longest (ticket 48: the docs helper waited 55 min for the code helper it did not need). Implementation helpers use Opus (`model: "opus"`) at high effort, work on distinct scopes, and do not launch agents of their own. Reuse an existing helper for follow-up work instead of spawning per file or per finding.
 
 **Three jobs always go to a cheaper helper, never to you.** Every turn of yours re-sends your whole context, so a job you do yourself costs far more than the same job in a small helper:
 

@@ -41,6 +41,12 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 
 When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify issue — green is promised only there.
 
+**A slice that measures CI** (before/after run times, a runner trial) names its measurement plan in **What to build**, because the builder pays for every run in wall time (~20 min each; build of #3168 2026-11-28: 4 runs, 60 of its 91 min):
+
+- the baseline from past runs, when one exists (`gh run list --workflow <name> --json databaseId,createdAt,updatedAt`), so it is not measured again;
+- at most 2 runs the builder starts itself;
+- the workflow's `concurrency:` group: a second run in the same group cancels the first, so runs that must overlap need different refs or inputs; runs that can overlap start together.
+
 ### 4. Quiz the user
 
 Present the proposed breakdown as a numbered list. For each slice, show:

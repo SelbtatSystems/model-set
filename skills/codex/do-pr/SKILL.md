@@ -262,6 +262,14 @@ demands, with no runtime errors.
    gates pass and their fixes are committed and pushed. If the branch is behind
    base, **merge base into the branch**, then repeat the affected review and
    local gates before proceeding. Never rebase a pushed branch.
+   Push once before ready: commit the base merge and the review fixes locally
+   and push them together in one push, right before the conflict check. The
+   reviewers read the worktree, so they need no push. Each push starts a
+   Deploy tool run (4 shards, ~20 min) that the next push cancels, and the
+   cancelled shards can still fill the laptop pool when the next run chooses
+   its runner, so that run goes to GitHub-hosted runners (#3176: three red
+   attempts on hosted runners, ~77 min lost). A high/critical security patch
+   is still pushed as Step 4 says.
    Check for a conflict right before you mark it ready. GitHub starts no CI run
    on a PR that conflicts with its base, so a CI wait on it never ends (measured
    2026-11-28, #3165: 28 min of a 48 min merge lost):

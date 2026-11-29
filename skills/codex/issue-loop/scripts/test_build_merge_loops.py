@@ -377,6 +377,8 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual([r[1] for r in self.rows("pr-queue.tsv")], ["10"])
         self.assertIn("waiting 1m so the merge loop keeps up", self.output)
         self.assertIn("STOP REQUESTED", self.output)
+        # The wait must not hold the PR branch: the merge loop checks it out in another worktree.
+        self.assertEqual(self.git(self.wt1, "branch", "--show-current"), "chore/wt1-base", self.output)
 
     def test_build_wait_minutes_rejects_a_non_number(self):
         self.ticket("01-alpha.md", "ready-for-agent")

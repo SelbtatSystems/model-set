@@ -13,6 +13,16 @@ The caller gives you the repository path, what to wait on (a run ID, or a PR
 number and the HEAD SHA its checks must belong to), and optionally a time limit.
 The default limit is 60 minutes.
 
+A limit `40 min run, 90 min total` has two parts. After each watch call that ends without
+a result, print both with this command (one line per run you wait on):
+
+`gh api "repos/{owner}/{repo}/actions/runs/<run-id>/jobs?per_page=100" --jq '"queued=\([.jobs[]|select(.status=="queued" or .status=="waiting" or .status=="pending")]|length) since_last_start_min=\(((now - ([.jobs[].started_at|select(.!=null)|fromdate]|max // now))/60)|floor)"'; date +%H:%M`
+
+- Any run has `queued` above 0 → keep waiting, up to the total.
+- `queued` is 0 in every run → stop when the smallest `since_last_start_min` is over the run part.
+- The total counts from your first command. When it ends, stop, whatever the queue says.
+- The command fails → keep waiting, up to the total.
+
 How to wait:
 
 - `cd` to the repository path first.
@@ -42,7 +52,8 @@ When it ends, collect:
   Log: `gh run view <run-id> --log-failed 2>&1 | tail -60`. If that prints nothing
   (it often does), use `gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs 2>&1 | grep -E 'FAIL|Error|AssertionError' -A6 | tail -60`.
   Remove any line that looks like a token or a password.
-- **Still running** at the limit: what is still pending and for how long.
+- **Still running** at the limit: what is still pending and for how long, how many jobs
+  still wait for a runner, and which part of the limit ended (run or total).
 
 Answer in this form and nothing else:
 

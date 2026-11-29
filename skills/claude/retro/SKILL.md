@@ -39,7 +39,7 @@ Remember that all work goes through two stages: implementation and review. The i
 
 The review agent has the least context pressure - it receives a diff, so no exploration needed. It often does not need to write code or debug.
 
-This means that the review agent should be responsible for imposing coding standards, not the implementation agent. In this setup the review agent is `two-axis-review`'s Standards axis, run by `do-pr` on every PR.
+This means that the review agent should be responsible for imposing coding standards, not the implementation agent. In this setup the review agent is `pr-code-reviewer`, started by `do-pr` on every PR (`do-pr` does not run `two-axis-review`).
 
 ### Files
 

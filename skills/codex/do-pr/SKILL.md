@@ -338,7 +338,9 @@ demands, with no runtime errors.
    rule: AgCore's draft-skip guard needs a full rerun to refresh draft outputs.
 4. A shell-call timeout is not a CI result. A full CI run here takes ~20 min
    on hosted runners and ~35 min on the laptop pool (p95 35.1 min, queue
-   included). Repeat the watch within this turn; allow about 40 minutes before autonomous mode emits
+   included). Repeat the watch within this turn; allow 40 minutes from the moment the last queued
+   job got a runner (time in the runner queue does not count) and 90 minutes in total, before
+   autonomous mode emits
    `<<<MERGE_BLOCKED #N ci-timeout>>>`. Never merge on pending checks. If new
    fixes or another base merge change HEAD, repeat affected gates and wait for
    CI on the new head before merging.

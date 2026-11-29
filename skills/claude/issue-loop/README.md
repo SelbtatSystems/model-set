@@ -217,6 +217,9 @@ The loop never calls `/do-pr` and never waits for a PR of its own.
 is `MERGED` on GitHub. The build prompt then gets one more sentence:
 `Treat these tickets as NOT done, their PR has not merged: 03-x.md.`
 A blocker that merges while the loop waits makes its ticket startable.
+An `in-review` blocker (phase-2 `do-issue` sets it when it opens the PR; the
+merging `do-pr` replaces it with `done`) is not done either, in every runner:
+`issue-loop.sh`, the build loop, and `do-issue` itself.
 
 **Folder finished** only when nothing is startable, nothing needs triage, and the
 queue holds no PR of this tracker. Before it finishes, the loop queues any open PR
@@ -257,18 +260,20 @@ writers at once never lose a line.
 
 | File | Columns (tab-separated, no header) | Writers |
 |---|---|---|
-| `pr-queue.tsv` | `queued_at` (ISO UTC) · `pr` · `branch` · `tracker` · `ticket(s)` (comma-separated, `-` if unknown) · `worktree` | build loops append; only the merge loop removes |
-| `pr-parked.tsv` | the six queue columns · `parked_at` · `reason` | merge loop |
+| `pr-queue.tsv` | `queued_at` (ISO UTC) · `pr` · `branch` · `tracker` · `ticket(s)` (comma-separated, `-` if unknown) · `worktree` · `state` · `claimed_by` · `claimed_from` · `attempts` | build loops and discovery append; the merge loop and discovery remove |
+| `pr-parked.tsv` | the first six queue columns · `parked_at` · `reason` | merge loop (and the review loop, phase 2) |
+| `pr-stamps.tsv` | `pr` · `reviewed_sha` · `tier` · `findings` · `fixed` · `time` | review loop (phase 2); removed with its PR |
 | `loop-metrics.tsv` | `time` · `loop` (`build:<tracker>` or `merge`) · `worktree` · `event` · `pr/ticket` · `seconds` | both |
 
 To re-queue a parked PR after you fixed it, move its line back to `pr-queue.tsv`
-with only the first six columns. The build loop lists its tracker's parked PRs in
+with only the first six columns (it reads as `queued`). The build loop lists its tracker's parked PRs in
 `NEEDS-HUMAN.md`. The merge loop drops a parked line when GitHub says the PR is
 merged or closed.
 
 Metrics events: `build_start`, `build_end:<ok|failed|no_progress|no_work>`, `queued`,
 `merge_start`, `merge_end:<merged|blocked|inconclusive|closed>`,
-`dequeued:<merged|closed|parked>` (seconds = time since `queued_at`), `idle_start`,
+`dequeued:<merged|closed|parked|gone>` (seconds = time since `queued_at`; `gone` =
+discovery removed it), `idle_start`,
 `idle_end` (seconds idle). Print the report:
 
 ```bash
@@ -278,6 +283,49 @@ Metrics events: `build_start`, `build_end:<ok|failed|no_progress|no_work>`, `que
 It shows tickets built and merged per day per tracker, build and merge time
 (median, p90), queued → merged time, the largest number of waiting PRs and the
 share of time with more than 2 waiting, and idle time per loop.
+
+### Phase 2: states, claims and the `merge-queue` label
+
+These are library functions in `loop-common.sh`; the review loop and the phase-2
+merge and build loops use them.
+
+**The label is the one entry signal.** Any agent adds `merge-queue` to its PR
+when the PR is complete (`gh pr edit <N> --add-label merge-queue`). `queue_discover`
+lists the open PRs with the label in one `gh pr list` call, queues each new one as
+`queued` (`queued_at` = the time a loop first saw the label), and removes every
+unclaimed row whose PR is no longer open with the label — merged, closed, or the
+owner took the label off to merge it himself. A claimed row stays: the loop that
+holds it reads GitHub when its run ends. A GitHub outage changes nothing.
+Discovery never queues a branch on another pipeline's lane, even with the label,
+and logs why: `documentation/` (docs loop) and `admin-panel/` (admin loop),
+`QUEUE_SKIP_PREFIXES`. The Codex maintenance loop has no lane: it runs
+`issue-loop.sh`, which tells `do-issue` not to add the label. `queue_label_ensure`
+creates the label once: colour `0e8a16`, description "Complete PR: the review and
+merge loops take it in order".
+
+**States.** One per PR: `queued` → `reviewing` → `reviewed` → `merging`, then
+the row leaves the queue (merged or closed), or goes to `pr-parked.tsv` from any
+state. A phase-1 row (six columns) reads as `queued`, unclaimed, 0 attempts; the
+next rewrite fills the columns in. The pipeline count (`queue_pipeline_count`) is
+the number of rows in `queued`, `reviewing`, `reviewed` or `merging`; parked PRs
+do not count.
+
+**Claim rule.** An agent works only on a PR it claimed. `queue_claim <from> <to>`
+takes, under the queue lock, the unclaimed PR in `<from>` with the fewest
+attempts, then the oldest `queued_at`, moves it to `<to>` and writes
+`claimed_by` (`<pid>@<worktree>`) and `claimed_from` (`<from>`). Two loops that
+claim at the same time never get the same PR. `queue_release <pr> <state>
+[attempt]` ends the claim (only the claimer can) and moves the PR to `<state>`;
+`attempt` counts one more attempt. A claim whose PID is dead goes back to its
+`claimed_from` state on the next claim or discovery, so a killed loop never
+blocks a PR.
+
+**Stamps.** `stamp_write <pr> <sha> <tier> <findings> <fixed>` records what the
+review stage covered (`/do-pr review` ends with
+`<<<REVIEWED #N sha=<head> tier=<t> findings=<n> fixed=<n>>>>`;
+`agent-result.py --reviewed <pr>` reads it from the final message). The merge
+stage trusts a stamp only while the branch is at `reviewed_sha`. A stamp leaves
+with its PR (merged, closed, unparked).
 
 ### Locks
 
@@ -307,6 +355,8 @@ All `issue-loop.sh` knobs above apply with the same defaults: `MAIN_MODEL` / `PR
 | `MAX_FAILS` | `3` | Build loop: failed cycles in a row. Merge loop: attempts per PR before parking it |
 | `MERGE_POLL_MINUTES` | `2` | Merge loop: how often it re-reads an empty queue |
 | `LOOP_STATE_DIR` | `~/.local/state/agcore` | Queue, parked and metrics files |
+| `MERGE_QUEUE_LABEL` | `merge-queue` | Phase 2: the label discovery lists |
+| `QUEUE_SKIP_PREFIXES` | `documentation/ admin-panel/` | Phase 2: branch lanes discovery never queues (space-separated; empty = none) |
 
 Moving a worktree from `issue-loop.sh` to `build-loop.sh`: the merge loop does not
 read `issue-loop-logs/pending-branches`. The build loop warns at start when that

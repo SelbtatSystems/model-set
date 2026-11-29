@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # ──────────────────────────────────────────────────────────────
-# Shared by build-loop.sh and merge-loop.sh (sourced, never run).
+# Shared by build-loop.sh, merge-loop.sh and review-loop.sh (sourced, never run).
 # This file is identical in the Claude and Codex trees; everything that differs
 # between the two agents lives in loop-agent.sh next to it.
 #
@@ -27,12 +27,23 @@ PRETTY_OUTPUT="${PRETTY_OUTPUT:-1}"       # 1 = condensed trace on screen; 0 = r
 # One state directory per machine, shared by every build and merge loop. Tests point it at a
 # temporary directory; nothing else should need to move it.
 LOOP_STATE_DIR="${LOOP_STATE_DIR:-$HOME/.local/state/agcore}"
-PR_QUEUE="$LOOP_STATE_DIR/pr-queue.tsv"        # queued_at  pr  branch  tracker  ticket(s)  worktree
-PR_PARKED="$LOOP_STATE_DIR/pr-parked.tsv"      # the queue line + parked_at + reason
+# queued_at  pr  branch  tracker  ticket(s)  worktree  state  claimed_by  claimed_from  attempts
+PR_QUEUE="$LOOP_STATE_DIR/pr-queue.tsv"
+PR_PARKED="$LOOP_STATE_DIR/pr-parked.tsv"      # the first six queue columns + parked_at + reason
+PR_STAMPS="$LOOP_STATE_DIR/pr-stamps.tsv"      # pr  reviewed_sha  tier  findings  fixed  time
 LOOP_METRICS="$LOOP_STATE_DIR/loop-metrics.tsv" # time  loop  worktree  event  pr/ticket  seconds
-QUEUE_LOCK="$LOOP_STATE_DIR/.pr-queue.lock"     # guards pr-queue.tsv AND pr-parked.tsv together
+QUEUE_LOCK="$LOOP_STATE_DIR/.pr-queue.lock"     # guards pr-queue.tsv, pr-parked.tsv AND pr-stamps.tsv together
 METRICS_LOCK="$LOOP_STATE_DIR/.loop-metrics.lock"
 LOCK_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/issue-loop"   # tracker + machine locks, same dir as issue-loop.sh
+# The one entry signal for a complete PR (phase 2). Any agent adds the label; discovery queues it.
+MERGE_QUEUE_LABEL="${MERGE_QUEUE_LABEL:-merge-queue}"
+MERGE_QUEUE_LABEL_COLOR="0e8a16"
+MERGE_QUEUE_LABEL_TEXT="Complete PR: the review and merge loops take it in order"
+# Branch lanes of the pipelines that merge their own PRs. Discovery never queues them, even
+# when they carry the label: docs-loop.sh only takes `documentation/` heads, and AgCore's
+# scripts/admin-loop.sh has BRANCH_PREFIX `admin-panel/`. The Codex maintenance loop
+# (issue-loop.sh --once) has no lane: issue-loop.sh tells do-issue not to add the label.
+QUEUE_SKIP_PREFIXES="${QUEUE_SKIP_PREFIXES-documentation/ admin-panel/}"
 
 # ---- terminal messaging (same helpers and banners as issue-loop.sh) --------
 if [ -t 1 ]; then
@@ -326,7 +337,7 @@ sync_database() {
 # vanish — test_build_merge_loops.py runs two writers at once to prove no line is lost.
 state_init() {
   mkdir -p "$LOOP_STATE_DIR" || return 1
-  touch "$PR_QUEUE" "$PR_PARKED" "$LOOP_METRICS"
+  touch "$PR_QUEUE" "$PR_PARKED" "$PR_STAMPS" "$LOOP_METRICS"
 }
 
 with_lock() {  # with_lock <lockfile> <command...>   (runs the command in a subshell)
@@ -345,7 +356,7 @@ _rewrite() {  # _rewrite <file> <awk-program> [awk -v assignment...] -- [extra l
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do vars+=(-v "$1"); shift; done
   [ "${1:-}" = "--" ] && shift
   tmp=$(mktemp "$(dirname "$file")/.$(basename "$file").XXXXXX") || return 1
-  if { awk -F'\t' "${vars[@]}" "NF { $prog }" "$file" 2>/dev/null; [ "$#" -gt 0 ] && printf '%s\n' "$@"; true; } > "$tmp" \
+  if { awk -F'\t' -v OFS='\t' "${vars[@]}" "NF { $prog }" "$file" 2>/dev/null; [ "$#" -gt 0 ] && printf '%s\n' "$@"; true; } > "$tmp" \
      && mv -f "$tmp" "$file"; then
     return 0
   fi
@@ -354,29 +365,54 @@ _rewrite() {  # _rewrite <file> <awk-program> [awk -v assignment...] -- [extra l
 
 _clean_field() { printf '%s' "$1" | tr '\t\n' '  '; }
 
+# ---- queue states (phase 2) ----
+# Each PR in the queue has one state: queued → reviewing → reviewed → merging, and leaves the
+# file when it is merged, closed or parked (pr-parked.tsv). A loop moves a PR into reviewing or
+# merging only with queue_claim, which also writes claimed_by (<pid>@<worktree>) and
+# claimed_from (the state to go back to), so two agents never work on one PR.
+# A phase-1 row has only the first six columns; it reads as queued, unclaimed, 0 attempts, and
+# the next rewrite fills the missing columns in. No migration step for the live file.
+QUEUE_NORM='if ($7 == "") $7 = "queued"; if ($8 == "") $8 = "-"; if ($9 == "") $9 = "-"; if ($10 == "") $10 = 0;'
+
 # returns 0 = appended, 3 = that PR is already queued, 4 = it is parked (a person decides)
+# A row that discovery queued first has no tracker; the build loop's append fills in the
+# tracker, ticket(s) and worktree (it still returns 3), so the build loop sees its own PR.
 _queue_append_unlocked() {
-  local pr="$1" line="$2"
-  awk -F'\t' -v pr="$pr" '$2 == pr { found = 1 } END { exit !found }' "$PR_QUEUE" 2>/dev/null && return 3
+  local pr="$1" line="$2" tracker tickets worktree
+  if awk -F'\t' -v pr="$pr" '$2 == pr { found = 1 } END { exit !found }' "$PR_QUEUE" 2>/dev/null; then
+    IFS=$'\t' read -r _ _ _ tracker tickets worktree _ <<< "$line"
+    if [ "$tracker" != "-" ]; then
+      _rewrite "$PR_QUEUE" "$QUEUE_NORM"' if ($2 == pr && $4 == "-") { $4 = t; $5 = k; $6 = w } print' \
+        "pr=$pr" "t=$tracker" "k=$tickets" "w=$worktree" || return 1
+    fi
+    return 3
+  fi
   awk -F'\t' -v pr="$pr" '$2 == pr { found = 1 } END { exit !found }' "$PR_PARKED" 2>/dev/null && return 4
   _rewrite "$PR_QUEUE" 'print' -- "$line"
 }
-queue_append() {  # queue_append <pr> <branch> <tracker> <ticket(s)> <worktree>
+queue_append() {  # queue_append <pr> <branch> <tracker|-> <ticket(s)|-> <worktree|->
   local line
-  line="$(utc_now)	$1	$(_clean_field "$2")	$(_clean_field "$3")	$(_clean_field "${4:--}")	$(_clean_field "$5")"
+  line="$(utc_now)	$1	$(_clean_field "$2")	$(_clean_field "${3:--}")	$(_clean_field "${4:--}")	$(_clean_field "${5:--}")	queued	-	-	0"
   with_lock "$QUEUE_LOCK" _queue_append_unlocked "$1" "$line"
 }
 
-queue_remove() {  # queue_remove <pr>   — only the merge loop calls this
-  with_lock "$QUEUE_LOCK" _rewrite "$PR_QUEUE" 'if ($2 != pr) print' "pr=$1"
+# Merged or closed: the row and its stamp go together.
+_queue_remove_unlocked() {
+  _rewrite "$PR_QUEUE" 'if ($2 != pr) print' "pr=$1" || return 1
+  _rewrite "$PR_STAMPS" 'if ($1 != pr) print' "pr=$1"
+}
+queue_remove() {  # queue_remove <pr>
+  with_lock "$QUEUE_LOCK" _queue_remove_unlocked "$1"
 }
 
 # Park = append the queue line (plus when and why) to pr-parked.tsv, then drop it from the
 # queue, under one lock. Parked first: a crash in between leaves the PR in both files, which
-# is visible; the other order could leave it in neither.
+# is visible; the other order could leave it in neither. Only the first six columns are parked:
+# pr-parked.tsv keeps its phase-1 layout, and a parked line moved back reads as queued.
+# The stamp stays: the merge stage trusts it only while the branch is still at its commit.
 _queue_park_unlocked() {
   local pr="$1" reason="$2" line
-  line=$(awk -F'\t' -v pr="$pr" 'NF && $2 == pr { print; exit }' "$PR_QUEUE")
+  line=$(awk -F'\t' -v OFS='\t' -v pr="$pr" 'NF && $2 == pr { print $1, $2, $3, $4, $5, $6; exit }' "$PR_QUEUE")
   [ -n "$line" ] || return 1
   _rewrite "$PR_PARKED" 'print' -- "${line}	$(utc_now)	${reason}" || return 1
   _rewrite "$PR_QUEUE" 'if ($2 != pr) print' "pr=$pr"
@@ -385,12 +421,174 @@ queue_park() {  # queue_park <pr> <reason>
   with_lock "$QUEUE_LOCK" _queue_park_unlocked "$1" "$(_clean_field "$2")"
 }
 
-parked_remove() {  # parked_remove <pr>
-  with_lock "$QUEUE_LOCK" _rewrite "$PR_PARKED" 'if ($2 != pr) print' "pr=$1"
+_parked_remove_unlocked() {
+  _rewrite "$PR_PARKED" 'if ($2 != pr) print' "pr=$1" || return 1
+  _rewrite "$PR_STAMPS" 'if ($1 != pr) print' "pr=$1"
+}
+parked_remove() {  # parked_remove <pr>   (a parked PR merged or closed: its stamp goes too)
+  with_lock "$QUEUE_LOCK" _parked_remove_unlocked "$1"
 }
 
-queue_lines()  { awk -F'\t' 'NF >= 6' "$PR_QUEUE" 2>/dev/null; }
+# Readers never lock. queue_lines prints every row with all ten columns (old rows filled in).
+queue_lines()  { awk -F'\t' -v OFS='\t' "NF >= 6 { $QUEUE_NORM print }" "$PR_QUEUE" 2>/dev/null; }
 parked_lines() { awk -F'\t' 'NF >= 6' "$PR_PARKED" 2>/dev/null; }
+
+# Pipeline count = PRs queued, reviewing, reviewed or merging. Parked PRs are in another file.
+queue_pipeline_count() {
+  queue_lines | awk -F'\t' '$7 ~ /^(queued|reviewing|reviewed|merging)$/ { n++ } END { print n + 0 }'
+}
+
+# ---- claims ----
+# A claim belongs to a live process. A loop that is killed while it holds a PR must never block
+# it, so every claim and every discovery first sends each claim whose PID is dead back to the
+# state it was claimed from. A reviewing/merging row with no claimer (a hand edit) goes back too.
+_queue_release_dead_unlocked() {
+  local owner pid dead=$'\n'
+  while IFS= read -r owner; do
+    [ -n "$owner" ] || continue
+    pid=${owner%%@*}
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && continue
+    dead+="${owner}"$'\n'
+  done <<< "$(queue_lines | awk -F'\t' '$8 != "-" { print $8 }' | sort -u)"
+  if [ "$dead" = $'\n' ] && ! queue_lines | awk -F'\t' '$7 ~ /^(reviewing|merging)$/ && $8 == "-" { f = 1 } END { exit !f }'; then
+    return 0
+  fi
+  export QUEUE_DEAD_CLAIMS="$dead"   # with_lock runs this in a subshell: the export ends with it
+  _rewrite "$PR_QUEUE" "$QUEUE_NORM"' dead = ($8 != "-" && index(ENVIRON["QUEUE_DEAD_CLAIMS"], "\n" $8 "\n"))
+    if (dead || ($7 ~ /^(reviewing|merging)$/ && $8 == "-")) { $7 = ($9 != "-" ? $9 : "queued"); $8 = "-"; $9 = "-" }
+    print'
+}
+queue_release_dead() { with_lock "$QUEUE_LOCK" _queue_release_dead_unlocked; }
+
+_queue_state_ok() {
+  case "$1" in queued|reviewing|reviewed|merging) return 0 ;; esac
+  err "unknown queue state: $1"; return 1
+}
+
+# returns 0 = claimed (the row on stdout), 3 = no unclaimed PR in <from-state>, other = failure
+_queue_claim_unlocked() {
+  local from="$1" to="$2" owner="$3" pick
+  _queue_release_dead_unlocked || return 1
+  pick=$(queue_lines | awk -F'\t' -v s="$from" '$7 == s && $8 == "-" { print $10 "\t" $1 "\t" $2 }' \
+           | sort -s -t$'\t' -k1,1n -k2,2 | head -1 | cut -f3)
+  [ -n "$pick" ] || return 3
+  _rewrite "$PR_QUEUE" "$QUEUE_NORM"' if ($2 == pr) { $7 = to; $8 = owner; $9 = from } print' \
+    "pr=$pick" "to=$to" "owner=$owner" "from=$from" || return 1
+  queue_lines | awk -F'\t' -v pr="$pick" '$2 == pr { print; exit }'
+}
+# Takes the PR in <from-state> with the fewest attempts, then the oldest queued_at, then file
+# order, and moves it to <to-state> for this process. Read the row with:
+#   IFS=$'\t' read -r queued_at pr branch tracker tickets worktree state claimed_by claimed_from attempts
+queue_claim() {  # queue_claim <from-state> <to-state>
+  _queue_state_ok "$1" && _queue_state_ok "$2" || return 1
+  with_lock "$QUEUE_LOCK" _queue_claim_unlocked "$1" "$2" "$$@$(_clean_field "$REPO_ROOT")"
+}
+
+# returns 0 = released, 5 = this process does not hold that PR (nothing changed)
+_queue_release_unlocked() {
+  local pr="$1" state="$2" count="$3" owner="$4"
+  queue_lines | awk -F'\t' -v pr="$pr" -v o="$owner" '$2 == pr && $8 == o { f = 1 } END { exit !f }' || return 5
+  _rewrite "$PR_QUEUE" "$QUEUE_NORM"' if ($2 == pr) { $7 = st; $8 = "-"; $9 = "-"; if (inc == "attempt") $10 = $10 + 1 } print' \
+    "pr=$pr" "st=$state" "inc=$count"
+}
+# Ends this process's claim: the PR goes to <state> (reviewed after a review, back to queued or
+# reviewed after an inconclusive run). "attempt" counts one more attempt, so the PRs behind it
+# get their turn before it is retried.
+queue_release() {  # queue_release <pr> <state> [attempt]
+  _queue_state_ok "$2" || return 1
+  with_lock "$QUEUE_LOCK" _queue_release_unlocked "$1" "$2" "${3:-}" "$$@$(_clean_field "$REPO_ROOT")"
+}
+
+# ---- stamps ----
+# A stamp records what the review stage covered. The merge stage trusts it only while the
+# branch is at reviewed_sha; commits after it get a review of only the new part.
+stamp_write() {  # stamp_write <pr> <reviewed_sha> <tier> <findings> <fixed>
+  local line
+  line="$1	$(_clean_field "$2")	$(_clean_field "$3")	$(_clean_field "$4")	$(_clean_field "$5")	$(utc_now)"
+  with_lock "$QUEUE_LOCK" _rewrite "$PR_STAMPS" 'if ($1 != pr) print' "pr=$1" -- "$line"
+}
+stamp_get() {  # stamp_get <pr>   → the stamp line; returns 1 when the PR has none
+  awk -F'\t' -v pr="$1" 'NF >= 6 && $1 == pr { line = $0 } END { if (line == "") exit 1; print line }' "$PR_STAMPS" 2>/dev/null
+}
+stamp_remove() {  # stamp_remove <pr>
+  with_lock "$QUEUE_LOCK" _rewrite "$PR_STAMPS" 'if ($1 != pr) print' "pr=$1"
+}
+
+# ---- discovery: the merge-queue label ----
+# One gh call lists every open PR with the label. New ones are queued (queued_at = now, the
+# time a loop first saw the label). An unclaimed row whose PR is no longer open with the label
+# (merged, closed, or the owner took the label off to merge it himself) leaves the queue with
+# its stamp. A claimed row stays: the loop that holds it reads GitHub when its run ends.
+# Prints "queued <pr> <branch>" and "gone <pr> <queued_at>" lines, tab-separated.
+_queue_discover_unlocked() {
+  local listing="$1" pr branch rc
+  _queue_release_dead_unlocked || return 1
+  while IFS=$'\t' read -r pr branch; do
+    [ -n "$pr" ] || continue
+    _queue_append_unlocked "$pr" "$(utc_now)	${pr}	$(_clean_field "$branch")	-	-	-	queued	-	-	0"; rc=$?
+    case "$rc" in
+      0) printf 'queued\t%s\t%s\n' "$pr" "$branch" ;;
+      3|4) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$listing"
+  local gone
+  gone=$(queue_lines | awk -F'\t' -v open="$(cut -f1 <<< "$listing" | tr '\n' ' ')" '
+    BEGIN { n = split(open, o, " "); for (i = 1; i <= n; i++) keep[o[i]] = 1 }
+    $8 == "-" && !($2 in keep) { print $2 "\t" $1 }')
+  [ -n "$gone" ] || return 0
+  while IFS=$'\t' read -r pr _; do
+    _queue_remove_unlocked "$pr" || return 1
+  done <<< "$gone"
+  sed 's/^/gone\t/' <<< "$gone"
+}
+# returns 0 = the queue matches GitHub, 1 = GitHub did not answer (nothing changed), 2 = write failed
+queue_discover() {
+  local raw listing="" pr branch prefix skip out kind ref extra epoch
+  raw=$(gh_retry pr list --label "$MERGE_QUEUE_LABEL" --state open --limit 200 \
+          --json number,headRefName --jq '.[] | "\(.number)\t\(.headRefName)"') || {
+    warn "discovery: could not list the ${MERGE_QUEUE_LABEL} PRs — the queue stays as it is"
+    return 1
+  }
+  while IFS=$'\t' read -r pr branch; do
+    [[ "$pr" =~ ^[0-9]+$ ]] || continue
+    skip=""
+    for prefix in $QUEUE_SKIP_PREFIXES; do
+      case "$branch" in "$prefix"*) skip="$prefix" ;; esac
+    done
+    if [ -n "$skip" ]; then
+      log "discovery: not queuing #${pr} (${branch}) — the ${skip} pipeline merges its own PRs"
+      continue
+    fi
+    listing+="${pr}	${branch}"$'\n'
+  done <<< "$raw"
+  out=$(with_lock "$QUEUE_LOCK" _queue_discover_unlocked "$listing") || {
+    err "discovery: could not write $PR_QUEUE"
+    return 2
+  }
+  while IFS=$'\t' read -r kind ref extra; do
+    case "$kind" in
+      queued) log "discovery: queued #${ref} (${extra})"; metric queued "#${ref}" ;;
+      gone)   log "discovery: #${ref} is no longer open with the ${MERGE_QUEUE_LABEL} label — removed"
+              epoch=$(date -u -d "$extra" +%s 2>/dev/null) || epoch=""
+              metric dequeued:gone "#${ref}" "${epoch:+$(( $(date +%s) - epoch ))}" ;;
+    esac
+  done <<< "$out"
+  return 0
+}
+
+# The label is created once per repository, the first time a loop needs it.
+queue_label_ensure() {
+  local names
+  names=$(gh_retry label list --search "$MERGE_QUEUE_LABEL" --limit 100 --json name --jq '.[].name') || return 1
+  grep -qFx -- "$MERGE_QUEUE_LABEL" <<< "$names" && return 0
+  gh_retry label create "$MERGE_QUEUE_LABEL" --color "$MERGE_QUEUE_LABEL_COLOR" \
+    --description "$MERGE_QUEUE_LABEL_TEXT" >/dev/null || return 1
+  ok "created the GitHub label ${MERGE_QUEUE_LABEL}"
+}
+queue_label_pr() {  # queue_label_pr <pr>   (the build loop labels its PR if do-issue did not)
+  gh_retry pr edit "$1" --add-label "$MERGE_QUEUE_LABEL" >/dev/null
+}
 
 # One metrics line per event: time  loop  worktree  event  pr/ticket  seconds.
 # LOOP_NAME is set by each runner (build:<tracker> or merge). A failed metrics write never

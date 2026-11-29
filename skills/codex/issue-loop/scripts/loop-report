@@ -11,7 +11,7 @@ Metrics lines (written by build-loop.sh and merge-loop.sh):
   loop     build:<tracker> | merge
   events   build_start, build_end:<ok|failed|no_progress|no_work>, queued,
            merge_start, merge_end:<merged|blocked|inconclusive|closed>,
-           dequeued:<merged|closed|parked> (seconds = time since queued), idle_start, idle_end
+           dequeued:<merged|closed|parked|gone> (seconds = time since queued), idle_start, idle_end
 
 The phase-2 rule of thumb (ticket 03): add merge capacity only if more than 2 PRs wait
 for more than ~20 % of the time.

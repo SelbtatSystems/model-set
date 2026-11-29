@@ -60,8 +60,24 @@ if name == "gh":
     jq = args[args.index("--jq") + 1] if "--jq" in args else ""
     def row(p):
         return "\t".join(str(p.get(FIELD[f], "")) for f in fields)
+    if args[:2] == ["label", "list"]:
+        print("\n".join(state.setdefault("labels", [])))
+        sys.exit(0)
+    if args[:2] == ["label", "create"]:
+        state.setdefault("labels", []).append(args[2])
+        save()
+        sys.exit(0)
+    if args[:2] == ["pr", "edit"]:
+        target = next(p for p in state["prs"] if p["number"] == int(args[2]))
+        target.setdefault("labels", []).append(args[args.index("--add-label") + 1])
+        save()
+        sys.exit(0)
     if args[:2] == ["pr", "list"]:
+        if state.get("gh_down"):
+            sys.exit(1)
         prs = [p for p in state["prs"] if p["state"] == "OPEN"]
+        if "--label" in args:
+            prs = [p for p in prs if args[args.index("--label") + 1] in p.get("labels", [])]
         if "--head" in args:
             prs = [p for p in prs if p["branch"] == args[args.index("--head") + 1]]
         if "select(.headRefOid" in jq:
@@ -129,7 +145,8 @@ if phase == "build":
         if pick is None:
             final = "<<<NO_OPEN_ISSUES>>>"
         else:
-            pick.write_text(pick.read_text().replace("**Triage:** ready-for-agent", "**Triage:** done"))
+            pick.write_text(pick.read_text().replace("**Triage:** ready-for-agent",
+                                                     "**Triage:** " + state.get("build_role", "done")))
             branch = "feature/" + pick.stem
             git("switch", "-C", branch)
             pathlib.Path(pick.stem + ".txt").write_text(pick.stem + "\n")
@@ -175,6 +192,9 @@ else:
     print(json.dumps(dict(type="result", subtype="success", is_error=False, result=final)))
 sys.exit(rc)
 '''
+
+NO_LABEL_LINE = ("This loop merges its own PR: do not add the merge-queue label "
+                 "(it would hand the PR to the review and merge loops as well).")
 
 # sleep is called once per countdown second, so it is a shell script, not Python.
 SLEEP = r'''#!/bin/sh
@@ -258,7 +278,7 @@ class LoopHarness:
         text = ((wt or self.wt1) / "tracker" / "issues" / name).read_text()
         return next(l for l in text.splitlines() if l.startswith("**Triage:**")).split()[-1]
 
-    def pr(self, number, branch, state="OPEN", base="main", push=True):
+    def pr(self, number, branch, state="OPEN", base="main", push=True, labels=()):
         if push:
             self.git(self.seed, "switch", "-q", "-c", branch, "origin/main")
             (self.seed / (branch.replace("/", "_") + ".txt")).write_text(branch + "\n")
@@ -266,7 +286,7 @@ class LoopHarness:
             self.git(self.seed, "commit", "-q", "-m", branch)
             self.git(self.seed, "push", "-q", "origin", branch)
             self.git(self.seed, "switch", "-q", "main")
-        self.state["prs"].append(dict(number=number, branch=branch, base=base, state=state))
+        self.state["prs"].append(dict(number=number, branch=branch, base=base, state=state, labels=list(labels)))
 
     def queue(self, *rows):
         """rows: (queued_at, pr, branch, tracker, ticket, worktree)"""
@@ -397,7 +417,8 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.state["next_pr"] = 20
         self.write_state()
         self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
-        self.assertEqual(self.agents[0]["prompt"], issue_prompt)
+        # issue-loop.sh merges its own PR, so it alone tells do-issue to leave the label off.
+        self.assertEqual(self.agents[0]["prompt"] + " " + NO_LABEL_LINE, issue_prompt)
         self.assertTrue(issue_prompt.startswith(self.sigil + "do-issue Work tracker"))
 
     def test_ticket_blocked_by_open_pr_is_skipped_and_named_in_prompt(self):
@@ -430,6 +451,38 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual(self.sleeps_before(0), 60, "it should wait one full cycle, then build")
         self.assertEqual(self.role("02-beta.md"), "done")
         self.assertIn("nothing startable — waiting for 1 queued PR(s)", self.output)
+
+    def test_in_review_blocker_keeps_its_dependent_unstartable_until_done(self):
+        self.ticket("01-alpha.md", "in-review")
+        self.ticket("02-beta.md", "ready-for-agent", ["01-alpha.md"])
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 2, self.output)
+        self.assertEqual(self.agents, [], "built behind an in-review blocker\n" + self.output)
+        self.assertIn("1 ready ticket(s) still blocked", self.output)
+        (self.top / "calls.jsonl").unlink()
+        self.ticket("01-alpha.md", "done")
+        self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="0")
+        self.assertEqual([c["phase"] for c in self.agents][:1], ["build"], self.output)
+        self.assertEqual(self.role("02-beta.md"), "done")
+
+    def test_issue_loop_counts_an_in_review_blocker_as_not_done(self):
+        # issue-loop.sh triages first only when nothing is startable: an in-review blocker
+        # leaves nothing startable, a done one makes the dependent startable at once.
+        for blocker, first in (("in-review", "triage"), ("done", "build")):
+            (self.top / "calls.jsonl").unlink(missing_ok=True)
+            self.ticket("01-alpha.md", blocker)
+            self.ticket("02-beta.md", "ready-for-agent", ["01-alpha.md"])
+            self.ticket("03-gamma.md", "needs-triage")
+            self.write_state()
+            self.git(self.wt1, "switch", "-q", "chore/wt1-base")
+            self.run_loop("issue-loop.sh", self.wt1, "tracker", stop_after=1)
+            self.assertEqual(self.agents[0]["phase"], first, blocker + "\n" + self.output)
+
+    def test_ticket_the_build_set_in_review_is_the_one_queued(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.state["build_role"] = "in-review"
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
+        self.assertEqual(self.role("01-alpha.md"), "in-review")
+        self.assertEqual([(r[1], r[4]) for r in self.rows("pr-queue.tsv")], [("10", "01-alpha.md")])
 
     def test_parked_blocker_pr_also_holds_the_ticket_back(self):
         self.ticket("01-alpha.md", "done")
@@ -749,9 +802,184 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 class QueueFileTests(LoopHarness, unittest.TestCase):
-    def shell(self, script):
-        return subprocess.run(["bash", "-c", f'. "{self.scripts}/loop-common.sh"; REPO_ROOT=/wt; LOOP_NAME=test; {script}'],
-                              env=self.env, text=True, capture_output=True, timeout=120)
+    def shell(self, script, root="/wt"):
+        if not (self.top / "mock-state.json").exists():
+            self.write_state()
+        return subprocess.run(["bash", "-c", f'. "{self.scripts}/loop-common.sh"; REPO_ROOT={root}; LOOP_NAME=test; '
+                               f'mkdir -p "$LOG_DIR"; state_init; {script}'],
+                              cwd=self.top, env=self.env, text=True, capture_output=True, timeout=120)
+
+    def ok(self, script, **kw):
+        result = self.shell(script, **kw)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def states(self):
+        return {int(r[1]): (r[6] if len(r) > 6 else "(6 columns)") for r in self.rows("pr-queue.tsv")}
+
+    # ---- phase 2: states, claims, stamps, discovery ------------------------------
+    def test_two_processes_claiming_at_once_never_get_the_same_pr(self):
+        self.ok('for i in $(seq 1 30); do queue_append "$i" "feature/p$i" tracker - /wt || exit 1; done')
+        # Each claimer stays alive until both are done: a finished claimer's claims are dead
+        # and would rightly be released to the other one.
+        claimer = ('. "%s/loop-common.sh"; REPO_ROOT=/wt%d; LOOP_NAME=test; '
+                   'for i in $(seq 1 15); do queue_claim queued reviewing | cut -f2 >> "%s/claims-%d" || exit 1; done; '
+                   'touch "%s/done-%d"; while [ ! -f "%s/done-1" ] || [ ! -f "%s/done-2" ]; do /bin/sleep 0.05; done')
+        procs = [subprocess.Popen(["bash", "-c", claimer % (self.scripts, n, self.top, n, self.top, n, self.top, self.top)],
+                                  cwd=self.top, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                 for n in (1, 2)]
+        for proc in procs:
+            out, _ = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, out)
+        one = (self.top / "claims-1").read_text().split()
+        two = (self.top / "claims-2").read_text().split()
+        self.assertEqual(len(one), 15)
+        self.assertEqual(len(two), 15)
+        self.assertEqual(set(one) & set(two), set())
+        self.assertEqual(sorted(map(int, one + two)), list(range(1, 31)))
+        rows = self.rows("pr-queue.tsv")
+        self.assertTrue(all(r[6] == "reviewing" and r[8] == "queued" for r in rows), rows)
+        self.assertEqual({r[7].split("@")[1] for r in rows}, {"/wt1", "/wt2"})
+
+    def test_claim_takes_fewest_attempts_then_oldest_and_only_from_its_state(self):
+        self.queue(("2026-11-29T01:00:00Z", 1, "feature/a", "t", "-", "/wt", "queued", "-", "-", "2"),
+                   ("2026-11-29T03:00:00Z", 2, "feature/b", "t", "-", "/wt", "queued", "-", "-", "0"),
+                   ("2026-11-29T02:00:00Z", 3, "feature/c", "t", "-", "/wt", "queued", "-", "-", "0"),
+                   ("2026-11-29T00:00:00Z", 4, "feature/d", "t", "-", "/wt", "reviewed", "-", "-", "0"))
+        out = self.ok('for i in 1 2 3 4; do queue_claim queued reviewing | cut -f2; echo "rc=${PIPESTATUS[0]}"; done; '
+                      'queue_claim reviewed merging | cut -f2,7,9')
+        self.assertEqual(out.split("\n")[:8], ["3", "rc=0", "2", "rc=0", "1", "rc=0", "rc=3", "4\tmerging\treviewed"])
+        self.assertIn("4\tmerging\treviewed", out)
+        self.assertNotEqual(self.shell('queue_claim queued bogus').returncode, 0)
+
+    def test_dead_claim_is_released_to_its_previous_state_live_one_is_kept(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        live = os.getpid()
+        self.queue(("2026-11-29T01:00:00Z", 1, "feature/a", "t", "-", "/wt", "reviewing", f"{dead.pid}@/wt4", "queued", "0"),
+                   ("2026-11-29T01:00:00Z", 2, "feature/b", "t", "-", "/wt", "merging", f"{dead.pid}@/wt3", "reviewed", "1"),
+                   ("2026-11-29T01:00:00Z", 3, "feature/c", "t", "-", "/wt", "reviewing", f"{live}@/wt4", "queued", "0"),
+                   ("2026-11-29T01:00:00Z", 4, "feature/d", "t", "-", "/wt", "merging", "-", "-", "0"))
+        self.ok('queue_release_dead')
+        rows = {int(r[1]): r for r in self.rows("pr-queue.tsv")}
+        self.assertEqual(rows[1][6:], ["queued", "-", "-", "0"])
+        self.assertEqual(rows[2][6:], ["reviewed", "-", "-", "1"])
+        self.assertEqual(rows[3][6:], ["reviewing", f"{live}@/wt4", "queued", "0"])
+        self.assertEqual(rows[4][6:], ["queued", "-", "-", "0"])
+        # the next claim sees the released PR at once
+        self.assertEqual(self.ok('queue_claim reviewed merging | cut -f2').strip(), "2")
+
+    def test_only_the_claimer_releases_and_an_attempt_is_counted(self):
+        self.ok('queue_append 7 feature/a t - /wt; queue_claim queued reviewing >/dev/null')
+        # each bash -c is another process: this one does not hold the claim
+        self.assertIn("rc=5", self.ok('queue_release 7 queued attempt; echo "rc=$?"'))
+        self.assertEqual(self.rows("pr-queue.tsv")[0][6], "reviewing")
+        out = self.ok('queue_claim queued reviewing >/dev/null; queue_release 7 queued attempt; echo "rc=$?"; '
+                      'queue_claim queued reviewing >/dev/null; queue_release 7 reviewed; echo "rc=$?"')
+        self.assertEqual([l for l in out.splitlines() if l.startswith("rc=")], ["rc=0", "rc=0"])
+        self.assertEqual(self.rows("pr-queue.tsv")[0][6:], ["reviewed", "-", "-", "1"])
+
+    def test_six_column_rows_read_as_queued_and_count_in_the_pipeline(self):
+        self.queue(("2026-11-28T01:00:00Z", 5, "feature/old", "tracker", "01-a.md", "/wt1"))
+        self.queue(("2026-11-29T01:00:00Z", 6, "feature/new", "t", "-", "/wt", "reviewing", f"{os.getpid()}@/wt4", "queued", "0"))
+        self.assertEqual(self.ok('queue_lines | cut -f2,7-10'), "5\tqueued\t-\t-\t0\n6\treviewing\t%d@/wt4\tqueued\t0\n" % os.getpid())
+        self.assertEqual(self.ok('queue_pipeline_count').strip(), "2")
+        self.assertEqual(self.ok('queue_claim queued reviewing | cut -f2,3').strip(), "5\tfeature/old")
+        self.assertEqual(self.rows("pr-queue.tsv")[0][:6], ["2026-11-28T01:00:00Z", "5", "feature/old", "tracker", "01-a.md", "/wt1"])
+
+    def test_pipeline_count_leaves_parked_prs_out(self):
+        self.ok('for i in 1 2 3; do queue_append "$i" "feature/$i" t - /wt; done; queue_park 2 "blocked: x"')
+        self.assertEqual(self.ok('queue_pipeline_count').strip(), "2")
+        self.assertEqual(self.rows("pr-parked.tsv")[0][1:3], ["2", "feature/2"])
+        self.assertEqual(len(self.rows("pr-parked.tsv")[0]), 8)   # six queue columns + parked_at + reason
+        self.assertEqual(self.ok('rm -f "$PR_QUEUE"; queue_pipeline_count').strip(), "0")
+
+    def test_stamp_is_replaced_and_leaves_with_its_pr(self):
+        self.ok('queue_append 8 feature/a t - /wt; queue_append 9 feature/b t - /wt; '
+                'stamp_write 8 aaaaaaa medium 3 2; stamp_write 8 bbbbbbb high 1 1; stamp_write 9 ccccccc low 0 0')
+        self.assertEqual(self.ok('stamp_get 8 | cut -f1-5').strip(), "8\tbbbbbbb\thigh\t1\t1")
+        self.assertEqual(len(self.rows("pr-stamps.tsv")), 2)
+        self.assertRegex(self.rows("pr-stamps.tsv")[0][5], r"^\d{4}-\d\d-\d\dT")
+        self.ok('queue_remove 8')
+        self.assertEqual(self.shell('stamp_get 8').returncode, 1)
+        self.ok('queue_park 9 "blocked: y"')
+        self.assertEqual(self.ok('stamp_get 9 | cut -f2').strip(), "ccccccc")   # parked keeps its stamp
+        self.ok('parked_remove 9')
+        self.assertEqual(self.rows("pr-stamps.tsv"), [])
+
+    def test_discovery_queues_labelled_prs_only_and_drops_gone_ones(self):
+        self.pr(31, "feature/labelled", push=False, labels=["merge-queue"])
+        self.pr(32, "feature/unlabelled", push=False)
+        self.pr(33, "documentation/guide", push=False, labels=["merge-queue"])
+        self.pr(34, "admin-panel/screen", push=False, labels=["merge-queue"])
+        self.pr(35, "feature/merged", state="MERGED", push=False, labels=["merge-queue"])
+        self.pr(36, "feature/closed", state="CLOSED", push=False, labels=["merge-queue"])
+        self.pr(37, "feature/label-taken-off", push=False)
+        self.pr(38, "feature/held", state="MERGED", push=False)
+        live = os.getpid()
+        self.queue(("2026-11-28T01:00:00Z", 35, "feature/merged", "t", "-", "/wt"),
+                   ("2026-11-28T01:00:00Z", 36, "feature/closed", "t", "-", "/wt", "reviewed", "-", "-", "0"),
+                   ("2026-11-28T01:00:00Z", 37, "feature/label-taken-off", "t", "-", "/wt"),
+                   ("2026-11-28T01:00:00Z", 38, "feature/held", "t", "-", "/wt", "merging", f"{live}@/wt3", "reviewed", "0"))
+        self.write_state()
+        self.ok('stamp_write 36 aaaaaaa low 0 0')
+        out = self.ok('queue_discover; echo "rc=$?"', root=str(self.top))
+        self.assertIn("rc=0", out)
+        self.assertEqual(self.states(), {31: "queued", 38: "merging"})
+        held = next(r for r in self.rows("pr-queue.tsv") if r[1] == "38")
+        self.assertEqual(held[6:], ["merging", f"{live}@/wt3", "reviewed", "0"])   # a claimed row stays
+        self.assertEqual(self.rows("pr-stamps.tsv"), [])
+        self.assertIn("not queuing #33 (documentation/guide)", out)
+        self.assertIn("not queuing #34 (admin-panel/screen)", out)
+        self.assertIn("queued #31 (feature/labelled)", out)
+        self.assertEqual(self.ok("awk -F'\\t' '$2 == 31' \"$PR_QUEUE\" | cut -f3-10"),
+                         "feature/labelled\t-\t-\t-\tqueued\t-\t-\t0\n")
+        events = sorted((r[3], r[4]) for r in self.metrics())
+        self.assertEqual(events, [("dequeued:gone", "#35"), ("dequeued:gone", "#36"), ("dequeued:gone", "#37"), ("queued", "#31")])
+        # one gh call per discovery, and a second run changes nothing
+        self.load_calls()
+        self.assertEqual(len([a for a in self.gh if a[:2] == ["pr", "list"]]), 1)
+        self.ok('queue_discover')
+        self.assertEqual(self.states(), {31: "queued", 38: "merging"})
+
+    def test_discovery_changes_nothing_when_github_does_not_answer(self):
+        self.pr(31, "feature/a", push=False, labels=["merge-queue"])
+        self.queue(("2026-11-28T01:00:00Z", 30, "feature/z", "t", "-", "/wt"))
+        self.state["gh_down"] = True
+        self.write_state()
+        out = self.ok('queue_discover; echo "rc=$?"')
+        self.assertIn("rc=1", out)
+        self.assertEqual(self.states(), {30: "(6 columns)"})
+
+    def test_discovery_skips_a_parked_pr_and_the_build_loop_append_adopts_a_discovered_row(self):
+        self.pr(41, "feature/built", push=False, labels=["merge-queue"])
+        self.pr(42, "feature/parked", push=False, labels=["merge-queue"])
+        self.write_state()
+        self.ok('queue_append 42 feature/parked t - /wt; queue_park 42 "blocked: z"; queue_discover')
+        self.assertEqual(self.states(), {41: "queued"})
+        out = self.ok('queue_append 41 feature/built tracker 01-a.md /wt1; echo "rc=$?"')
+        self.assertIn("rc=3", out)
+        self.assertEqual(self.rows("pr-queue.tsv")[0][2:7], ["feature/built", "tracker", "01-a.md", "/wt1", "queued"])
+
+    def test_skip_prefixes_match_the_docs_loop_lane(self):
+        for host in HOSTS.values():
+            docs = host.parent.parent / "docs-loop" / "scripts" / "docs-loop.sh"
+            if docs.exists():
+                self.assertIn('startswith("documentation/")', docs.read_text())
+        self.assertEqual(self.ok('printf "%s" "$QUEUE_SKIP_PREFIXES"'), "documentation/ admin-panel/")
+
+    def test_label_is_created_once_and_a_pr_can_be_labelled(self):
+        self.pr(51, "feature/a", push=False)
+        self.write_state()
+        self.ok('queue_label_ensure && queue_label_ensure && queue_label_pr 51')
+        state = self.mock_state()
+        self.assertEqual(state["labels"], ["merge-queue"])
+        self.assertEqual(next(p for p in state["prs"] if p["number"] == 51)["labels"], ["merge-queue"])
+        self.load_calls()
+        create = [a for a in self.gh if a[:2] == ["label", "create"]]
+        self.assertEqual(len(create), 1)
+        self.assertIn("--color", create[0])
+        self.assertIn("--description", create[0])
 
     def test_two_concurrent_writers_never_lose_a_line(self):
         self.state_dir.mkdir()
@@ -765,9 +993,9 @@ class QueueFileTests(LoopHarness, unittest.TestCase):
         rows = self.rows("pr-queue.tsv")
         self.assertEqual(len(rows), 80)
         self.assertEqual(sorted(int(r[1]) for r in rows), sorted([1000 + i for i in range(1, 41)] + [2000 + i for i in range(1, 41)]))
-        self.assertTrue(all(len(r) == 6 for r in rows))
+        self.assertTrue(all(len(r) == 10 and r[6:] == ["queued", "-", "-", "0"] for r in rows), rows)
         self.assertEqual(sorted(p.name for p in self.state_dir.iterdir() if not p.name.startswith(".")),
-                         ["loop-metrics.tsv", "pr-parked.tsv", "pr-queue.tsv"])   # no temp files left
+                         ["loop-metrics.tsv", "pr-parked.tsv", "pr-queue.tsv", "pr-stamps.tsv"])   # no temp files left
 
     def test_append_refuses_duplicates_and_parked_prs_and_park_moves_the_line(self):
         result = self.shell('state_init; queue_append 5 feature/a tracker 01-a.md /wt; echo "rc=$?"; '
@@ -783,11 +1011,42 @@ class QueueFileTests(LoopHarness, unittest.TestCase):
         claude = HOSTS["claude"]
         if not (claude / "loop-common.sh").exists():
             self.skipTest("no Claude twin")
-        for name in ("loop-common.sh", "loop-report"):
+        for name in ("loop-common.sh", "loop-report", "agent-result.py"):
             self.assertEqual((HOSTS["codex"] / name).read_text(), (claude / name).read_text(), name)
         for name in ("build-loop.sh", "merge-loop.sh"):
             codex = (HOSTS["codex"] / name).read_text().replace("~/.codex/", "~/.claude/")
             self.assertEqual(codex, (claude / name).read_text(), name)
+
+
+# ---------------------------------------------------------------------------
+class AgentResultTests(LoopHarness, unittest.TestCase):
+    def reviewed(self, pr, text):
+        return subprocess.run(["python3", str(self.scripts / "agent-result.py"), "--reviewed", str(pr)],
+                              input=text, text=True, capture_output=True, timeout=30)
+
+    def test_reviewed_sentinel_gives_the_stamp(self):
+        result = self.reviewed(12, "Review done.\n<<<REVIEWED #12 sha=0123abcdef tier=medium findings=4 fixed=3>>>\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "0123abcdef\tmedium\t4\t3\n")
+
+    def test_reviewed_sentinel_must_be_its_own_line_for_this_pr_and_well_formed(self):
+        for text in ("I will end with `<<<REVIEWED #12 sha=0123abc tier=low findings=0 fixed=0>>>`.\n",
+                     "<<<REVIEWED #13 sha=0123abc tier=low findings=0 fixed=0>>>\n",
+                     "<<<REVIEWED #12 sha=nothex tier=low findings=0 fixed=0>>>\n",
+                     "<<<REVIEWED #12 sha=0123abc tier=extreme findings=0 fixed=0>>>\n",
+                     "<<<MERGE_BLOCKED #12 security:finding>>>\n",
+                     ""):
+            self.assertEqual(self.reviewed(12, text).returncode, 1, text)
+
+    def test_last_reviewed_sentinel_wins(self):
+        text = ("<<<REVIEWED #12 sha=aaaaaaa tier=low findings=0 fixed=0>>>\n"
+                "<<<REVIEWED #12 sha=bbbbbbb tier=high findings=2 fixed=2>>>\n")
+        self.assertEqual(self.reviewed(12, text).stdout, "bbbbbbb\thigh\t2\t2\n")
+
+    def test_log_classification_is_unchanged(self):
+        log = self.top / "run.jsonl"
+        log.write_text(json.dumps(dict(type="turn.completed")) + "\n")
+        self.assertEqual(subprocess.run(["python3", str(self.scripts / "agent-result.py"), str(log)]).returncode, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -890,6 +1149,10 @@ class ClaudeQueueFileTests(QueueFileTests):
 
 
 class ClaudeLoopReportTests(LoopReportTests):
+    HOST = "claude"
+
+
+class ClaudeAgentResultTests(AgentResultTests):
     HOST = "claude"
 
 

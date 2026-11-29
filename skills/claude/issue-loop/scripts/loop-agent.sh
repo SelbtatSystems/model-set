@@ -137,7 +137,7 @@ merge_prompt() {  # merge_prompt <pr> <attempt>
 this PR and ended without merging it and without a sentinel. Read completed review reports, \
 compare both base and head SHAs, and reuse only complete layers with resolved findings. An \
 interrupted or usage-limited review is incomplete. Finish missing or invalidated do-pr gates. \
-Confirm gh pr view and gh pr checks --watch --interval 30; merge only after every gate passes. If you find \
+Confirm gh pr view; wait for CI with ci-waiter; merge only after every gate passes. If you find \
 a real blocker, comment it on the PR and emit <<<MERGE_BLOCKED #${pr} reason>>>. End with exactly \
 one sentinel — a summary without one is a failed run."
 }

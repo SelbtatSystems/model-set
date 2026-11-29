@@ -81,7 +81,8 @@ ticket_roles() {
   done
 }
 
-# The merged-blocker rule. do-issue marks a ticket done when it OPENS the PR, so "done" alone
+# An in-review blocker is simply not done (is_done reads done|wontfix only): its dependent waits.
+# The merged-blocker rule. Phase-1 do-issue marks a ticket done when it OPENS the PR, so "done" alone
 # would let this loop build on code that is not on main yet. A done blocker still counts as
 # NOT done while a PR for it sits in the queue or in pr-parked.tsv, unless GitHub says that
 # PR is MERGED (merged by hand, or the merge loop has not removed the line yet).
@@ -300,18 +301,22 @@ rescue_unpushed_work() {  # rescue_unpushed_work <branch>
   return 0
 }
 
-# Tickets the build moved out of ready-for-agent, comma-separated; the ones it marked done
-# win over any it moved elsewhere. Empty when the build changed no Triage line.
+# Tickets the build moved out of ready-for-agent, comma-separated. The ones it set in-review
+# (do-issue opened their PR) win, then the ones it marked done (phase-1 do-issue), then any it
+# moved elsewhere. Empty when the build changed no Triage line.
 changed_tickets() {  # changed_tickets <ticket_roles snapshot from before the build>
-  local before="$1" name role old done_list="" other=""
+  local before="$1" name role old review_list="" done_list="" other=""
   while IFS=$'\t' read -r name role; do
     [ -n "$name" ] || continue
     old=$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' <<< "$before")
     [ "$old" = "ready-for-agent" ] && [ "$role" != "ready-for-agent" ] || continue
-    if [ "$role" = "done" ]; then done_list+="${done_list:+,}${name}"
-    else other+="${other:+,}${name}"; fi
+    case "$role" in
+      in-review) review_list+="${review_list:+,}${name}" ;;
+      done)      done_list+="${done_list:+,}${name}" ;;
+      *)         other+="${other:+,}${name}" ;;
+    esac
   done <<< "$(ticket_roles)"
-  printf '%s' "${done_list:-$other}"
+  printf '%s' "${review_list:-${done_list:-$other}}"
 }
 
 # ---- build phase --------------------------------------------------------------

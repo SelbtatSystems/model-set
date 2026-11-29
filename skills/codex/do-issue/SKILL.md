@@ -103,7 +103,15 @@ Implement the slice end-to-end through every layer it touches. Hold to the contr
 
 Test while you build: after each change, run the affected workspace's typecheck and lint first, then the one test file you are changing, the same way step 5 runs tests. Fast checks go first: a lint or typecheck error found after a long test run costs a second test run. The full gate runs once, in step 5 — the full local suite, not a subset: the merge agent runs only the tests of the changed code and relies on this run, so a break you find here is yours to fix.
 
-✓ **Done when:** every acceptance criterion is satisfied by something you built.
+**Tidy pass — product PRs over 300 lines (trial from 2026-11-30, 10 PRs).** Commit the slice first, then count its product lines (`<base>` = `origin/main`, or the slice branch of a stacked PR):
+
+```bash
+git diff --numstat <base>...HEAD -- apps backend packages ':!**/*.spec.*' ':!**/*.test.*' ':!**/*.stories.*' ':!**/test/**' ':!**/__tests__/**' ':!**/package-lock.json' ':!**/*.md' | awk '{ n += $1 + $2 } END { print n + 0 }'
+```
+
+300 or less: skip it and write `Tidy: skipped (N lines)` in the PR body. Over 300: make **one** pass over your own diff, yourself, with no helper. Read `skills/code-review/SKILL.md` (its smell baseline), then remove from the code **this PR adds or changes**: dead code and unused exports, duplicated logic, a helper the repo already has, speculative options, names and comments that no longer match. Keep the behaviour: tests keep their assertions, and contracts, DTOs, migrations and shared components keep their shape. Run the affected test files, then commit it alone as `refactor: tidy pass`. One pass only; what stays goes to review. Write in the PR body: `Tidy: N product lines, +A/-D in <sha> — <what you changed, or "nothing to change">`.
+
+✓ **Done when:** every acceptance criterion is satisfied by something you built, and the tidy pass ran or was skipped with its count.
 
 ### 5. Go green — verify by running, not reading
 
@@ -163,6 +171,7 @@ Ticket: <path to the ticket file>
 ## Evidence
 
 Local checks green at <sha>: <each command you ran in step 5>
+Tidy: <the line from step 4>
 
 - **Before:** <failing test run, output, or screenshot>
   **After:** <passing test run, output, or screenshot>

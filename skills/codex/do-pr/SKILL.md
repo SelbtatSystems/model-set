@@ -144,6 +144,10 @@ diff is confirmed in scope.
    additional prompt; do not retry by combining those two forms.
 2. In the parent, map every ticket acceptance criterion to implementation/test evidence
    and check governing repository standards. Name criteria needing runtime verification.
+   For each gate the diff adds or changes (a guard, check, parser, scanner or test filter),
+   ask what it answers when its parser misreads the input, its read fails or times out, its
+   tool is missing, or the state changes after the read. "Pass" is a finding, also when no
+   input of today triggers it.
    Set depth from the tier: low → use the default review. Medium → follow it with your own thorough
    diff pass. High → follow it with an exhaustive diff pass yourself.
 3. If nested `codex review` cannot start because its sandbox or user namespace is unavailable,
@@ -402,8 +406,12 @@ no review yet, and `issue-loop.sh` runs it on its own PRs.
 4. Fix every correctness finding and every high or critical security finding.
    Record medium and low findings as Step 4 says. Commit locally — no push,
    not even for a high or critical fix (Step 4's push is for `auto`; here the
-   merge stage pushes once). Have the security session recheck the paths your
-   fixes changed.
+   merge stage pushes once). Then recheck the paths your fixes changed, with
+   both the code review and the security session. Fixes that follow a recheck
+   get another round of both only when they change what code does. Fixes to
+   docs, comments or tests only get none: check them yourself, and name the
+   commit in the PR comment. No round without a new fix, and no "final verdict"
+   round. Each set of fixes is a new snapshot for the retry limit.
 5. Run small tests only:
    a. Always: lint and typecheck of every package the PR changes.
    b. The test files that cover the files item 1 (conflict resolution) or

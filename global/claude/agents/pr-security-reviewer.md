@@ -29,6 +29,11 @@ commands, unreadable files, revision mismatch, or truncated coverage mean
    injection and execution sinks, XSS, deserialisation, path traversal, SSRF host
    or protocol control, upload/download ownership, encryption/key handling, PII
    exposure, logs, storage cleanup, jobs and deletion/retention boundaries.
+   For a gate the diff adds or changes (code that decides what may pass), also ask
+   what it answers when its parser misreads the input, its read fails or times out,
+   or the state changes after the read. A fail-open answer in a security or release
+   gate is a candidate even when no file of today triggers it; say so in the finding
+   (rule 4's "theoretical" and "speculative" do not drop it).
 3. Challenge each candidate yourself against callers, middleware, RLS policies,
    constraints and established controls. Identify a reachable attacker input,
    exact missing/bypassed control, affected data/authority, and concrete impact.

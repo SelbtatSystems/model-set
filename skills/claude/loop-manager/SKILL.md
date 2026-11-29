@@ -769,7 +769,7 @@ phase-2 scripts and skills first (model-set branches `feature/phase2-step1` and
 1. **Free wt4:** no session there, on `chore/wt4-loop-base`, clean, fast-forwarded, DB current,
    Docker up (the restart checks).
 2. **Label every PR in the queue now**, so discovery keeps it:
-   `cut -f2 ~/.local/state/agcore/pr-queue.tsv | xargs -rn1 gh pr edit --add-label merge-queue`
+   `cut -f2 ~/.local/state/agcore/pr-queue.tsv | xargs -rI{} gh api -X POST 'repos/{owner}/{repo}/issues/{}/labels' -f 'labels[]=merge-queue'`
    (run it in any AgCore worktree). Old six-column rows read as `queued`; no file migration.
 3. **Restart** the build loops and the merge loop on the new scripts, each in its tab during a
    wait (`touch .issue-loop-stop`, wait for `STOP REQUESTED`), with the commands above — the build

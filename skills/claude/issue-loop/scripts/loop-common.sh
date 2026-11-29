@@ -609,7 +609,8 @@ queue_label_ensure() {
   ok "created the GitHub label ${MERGE_QUEUE_LABEL}"
 }
 queue_label_pr() {  # queue_label_pr <pr>   (the build loop labels its PR if do-issue did not)
-  gh_retry pr edit "$1" --add-label "$MERGE_QUEUE_LABEL" >/dev/null
+  # REST, not `gh pr edit --add-label`: gh 2.46 reads the retired Projects (classic) field there and fails.
+  gh_retry api -X POST "repos/{owner}/{repo}/issues/$1/labels" -f "labels[]=$MERGE_QUEUE_LABEL" >/dev/null
 }
 
 # ---- taking one PR to work on (review loop and merge loop) ----

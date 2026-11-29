@@ -182,7 +182,7 @@ In the ticket file: **tick each `## Acceptance criteria` box you confirmed in st
 **Add the label `merge-queue`** — the one signal that the PR is complete. The review loop and the merge loop take labelled PRs in order; you do not merge it yourself.
 
 ```bash
-gh pr edit <#> --add-label merge-queue
+gh api -X POST "repos/{owner}/{repo}/issues/<#>/labels" -f "labels[]=merge-queue"
 ```
 
 Leave the label off only when one of these holds — those pipelines merge their own PRs:
@@ -195,7 +195,7 @@ Leave the label off only when one of these holds — those pipelines merge their
 
 When the owner answers `merge`:
 1. Read the PR's queue state: `awk -F'\t' -v pr=<#> '$2 == pr { print $7 }' ~/.local/state/agcore/pr-queue.tsv` (empty = not queued yet; a line with no 7th column = `queued`). `reviewing` or `merging` → a loop already holds it and will merge it: say so and stop. Leave the label on.
-2. Remove the label: `gh pr edit <#> --remove-label merge-queue`. Read the queue state again; if a loop claimed it in between, put the label back, say so and stop.
+2. Remove the label: `gh api -X DELETE "repos/{owner}/{repo}/issues/<#>/labels/merge-queue"`. Read the queue state again; if a loop claimed it in between, put the label back, say so and stop.
 3. Start one subagent in the foreground that runs `/do-pr auto #<#>` in this worktree, wait for it, and report its sentinel (`MERGED` or `MERGE_BLOCKED` with the reason).
 
 ✓ **Done when:** the PR carries `merge-queue` (or one of the exceptions holds), and an interactive answer ends with the merge offer.

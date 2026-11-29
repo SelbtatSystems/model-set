@@ -77,9 +77,13 @@ sessions; failed or partial reports never satisfy a merge gate.
 ## Split runners
 
 `scripts/build-loop.sh <tracker-folder>` only builds: it runs the same `$do-issue`
-prompt, appends each opened PR to the shared queue `~/.local/state/agcore/pr-queue.tsv`
-and starts the next ticket at once. `scripts/merge-loop.sh` (no arguments, one per
-machine) runs `$do-pr auto #N` on queued PRs one at a time, oldest first. A blocker
-counts as done only after its PR merged. Knobs, safety stops and locks are the ones
+prompt, labels each opened PR `merge-queue`, appends it to the shared queue
+`~/.local/state/agcore/pr-queue.tsv` and starts the next ticket at once; it skips a turn
+while more than 4 PRs are in the pipeline. `scripts/review-loop.sh` (no arguments, one per
+machine, wt4) runs `$do-pr review #N` on the oldest queued PR and stamps it `reviewed`;
+it never pushes. `scripts/merge-loop.sh` (no arguments, one per machine, wt3) runs
+`$do-pr merge #N sha=<stamp>` on the oldest reviewed PR, else the full `$do-pr auto #N`
+on the oldest queued PR; with the review loop stopped it does the full flow on every PR.
+A blocker counts as done only after its PR merged. Knobs, safety stops and locks are the ones
 above; `scripts/loop-report --since 7d` prints the throughput report. See the
 README's "Split runners" section for the queue format and banners.

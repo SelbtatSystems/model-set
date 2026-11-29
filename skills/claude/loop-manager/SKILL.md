@@ -30,7 +30,7 @@ Four runner kinds work trackers. All four live in `~/.claude/skills/issue-loop/s
 `/do-issue`, `/do-pr review #N`, `/do-pr merge #N sha=<stamp>`, `/do-pr auto #N`.
 
 ```
-build loops (wt1, wt2) → queue → review loop (wt4) → reviewed → merge loop (wt3) → merged
+build loops (wt1, wt2) → queue → review loop (wt3) → reviewed → merge loop (wt4) → merged
 ```
 
 | Runner | Does | Argument |
@@ -50,10 +50,10 @@ loop turns phase 2 off:** nothing is then `reviewed`, so the merge loop does the
 |---|---|
 | `/home/sven/Projects/agcore-wt1` | build loop, tracker A |
 | `/home/sven/Projects/agcore-wt2` | build loop, tracker B |
-| `/home/sven/Projects/agcore-wt3` | the one merge loop of this machine |
-| `/home/sven/Projects/agcore-wt4` | the one review loop of this machine (base `chore/wt4-loop-base`) |
+| `/home/sven/Projects/agcore-wt3` | the one review loop of this machine (base `chore/wt3-loop-base`) |
+| `/home/sven/Projects/agcore-wt4` | the one merge loop of this machine (base `chore/wt4-loop-base`) |
 
-Until the cut-over (ticket 13) phase 1 runs and wt4 is free for Sven's sessions. The map is the
+Phase 2 went live on 2026-11-29 (19:39 Brisbane); Sven chose the review loop in wt3 and the merge loop in wt4. The map is the
 target, not a fact: **discover what runs where every time** (next section).
 
 **The rules that explain the split:**
@@ -339,8 +339,8 @@ then the numbers. Example shape:
 Loops: 4 running, 0 stopped.
 - wt1 build loop · find-workers-overhaul · building 05-x.md for 52 min ("running the jest suite")
 - wt2 build loop · stripe-subscription-billing · idle 20 min: 2 ready, both wait on #3150 (in-review)
-- wt4 review loop · /do-pr review #3152, attempt 1, 14 min ("security reviewer running")
-- wt3 merge loop · /do-pr merge #3150 (reviewed), attempt 1, 21 min ("CI running, 9 of 16 checks green")
+- wt3 review loop · /do-pr review #3152, attempt 1, 14 min ("security reviewer running")
+- wt4 merge loop · /do-pr merge #3150 (reviewed), attempt 1, 21 min ("CI running, 9 of 16 checks green")
 - VPS: no loops.
 Pipeline: 3 of 4 — #3150 merging, #3152 reviewing, #3151 reviewed (1.8 h). Parked: #3140, blocked: security finding (27 h).
 Tickets: find-workers-overhaul 3 done / 2 ready (1 startable) · stripe-… 9 done / 2 ready (0 startable).
@@ -660,13 +660,13 @@ MAIN_MODEL=opus MAIN_EFFORT=high CYCLE_MINUTES=30 \
   ~/.claude/skills/issue-loop/scripts/build-loop.sh \
   memory/AgCore/planning/issues/<feature-slug>
 
-# review loop — wt4, no argument (one per machine); it never pushes
-cd /home/sven/Projects/agcore-wt4
+# review loop — wt3, no argument (one per machine); it never pushes
+cd /home/sven/Projects/agcore-wt3
 PR_MODEL=opus PR_EFFORT=high CYCLE_MINUTES=30 REVIEW_POLL_MINUTES=2 \
   ~/.claude/skills/issue-loop/scripts/review-loop.sh
 
-# merge loop — wt3, no argument (one per machine)
-cd /home/sven/Projects/agcore-wt3
+# merge loop — wt4, no argument (one per machine)
+cd /home/sven/Projects/agcore-wt4
 PR_MODEL=opus PR_EFFORT=high CYCLE_MINUTES=30 MERGE_POLL_MINUTES=2 \
   ~/.claude/skills/issue-loop/scripts/merge-loop.sh
 
@@ -695,8 +695,8 @@ was unreachable; with nothing to take they look again every `REVIEW_POLL_MINUTES
 loop `CYCLE_MINUTES` is also the wait while the gate holds it (`MAX_PIPELINE`, default 4); it
 starts the next build at once after a build (`BUILD_WAIT_MINUTES`, default 0 — do not hand over
 30 any more). **Restarting the review loop** is safe at any time: stop it in its tab (`touch
-.issue-loop-stop` in wt4, or Ctrl-C mid-review — the claim goes back to `queued` and the merge
-loop may take that PR in full), check that wt4 is on `chore/wt4-loop-base` and clean, then hand
+.issue-loop-stop` in wt3, or Ctrl-C mid-review — the claim goes back to `queued` and the merge
+loop may take that PR in full), check that wt3 is on `chore/wt3-loop-base` and clean, then hand
 over the review-loop command above. While it is off the merge loop does the full flow on every
 PR. Stop files: `touch .issue-loop-stop` (issue, build, review, merge), `./scripts/stop-loop` (docs), `touch
 .admin-loop-stop` (admin). Each loop finishes the phase it is in, never stops mid-merge.
@@ -828,8 +828,8 @@ asks. Use numbers. The facts to draw on:
   does discovery for every open PR with the `merge-queue` label. Each line has a state (queued,
   reviewing, reviewed, merging) and, while a loop works on it, the loop that holds it. A lock and a
   temp file make sure two writers never lose a line, and two loops never take one PR.
-* **Phase 2 splits one merge in two:** the review loop (wt4) does the review and the fixes — about
-  19 of the 48 minutes a merge took in phase 1 — and the merge loop (wt3) does the CI part. The
+* **Phase 2 splits one merge in two:** the review loop (wt3) does the review and the fixes — about
+  19 of the 48 minutes a merge took in phase 1 — and the merge loop (wt4) does the CI part. The
   merge loop never waits: with no reviewed PR it takes the oldest queued one and does it all.
 * **Parked** means the review or merge loop gave up on a PR for now and moved on: a real blocker,
   a branch mismatch, or 3 runs with no verdict. The PR stays open; a person decides.

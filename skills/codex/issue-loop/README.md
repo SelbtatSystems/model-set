@@ -89,7 +89,7 @@ branches visited during this run. Other worktrees' PRs are not adopted. Preserve
 `pending-branches` across restarts: deleting it loses the ownership record.
 
 The last QA ticket checks the whole feature. It fixes in its PR what a recorded
-decision or a best practice settles, files no tickets, and writes its
+decision or a best practice settles, files the strong follow-ups (architecture, syntax errors, bugs) as tickets in the folder, and writes its
 implementation report into its own Comments; the QA ticket stays `ready-for-human`,
 so `NEEDS-HUMAN.md` lists it.
 

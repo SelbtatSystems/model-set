@@ -81,12 +81,12 @@ dated one-line reason on the ticket.
 `to-issues` ends every published set with a **QA — full implementation review** ticket, blocked by
 all the others so it runs last. It drives the finished feature in the browser, checks every
 acceptance criterion of every ticket in the folder against the running app, fixes in its PR what
-a recorded decision or a best practice settles, files no tickets, and writes its
+a recorded decision or a best practice settles, files the strong follow-ups (architecture, syntax errors, bugs) as tickets in the folder, and writes its
 **implementation report** into its own Comments; the QA ticket stays `ready-for-human`, so
 `NEEDS-HUMAN.md` lists it.
 
-The loop needs no special handling for that: once the QA ticket leaves `ready-for-agent`, nothing
-is left to build, so the loop stops.
+The loop needs no special handling for that: once the QA ticket leaves `ready-for-agent`, the loop
+builds the follow-up tickets QA filed (they get no QA ticket of their own), then stops.
 
 ### How you find out what needs you
 

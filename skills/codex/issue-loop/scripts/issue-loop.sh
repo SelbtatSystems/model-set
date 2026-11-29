@@ -671,8 +671,12 @@ run_triage() {
 Read AGENTS.md and use the installed Codex triage skill. This invocation authorizes the \
 existing autonomous triage workflow; no human is present. Complete the pass in this session. \
 Autonomous run, never prompt: when a ticket's requirements are met and it is buildable by an \
-agent, flip it to ready-for-agent; when they are not, set ready-for-human (or needs-info) and \
-append a one-line dated reason to the ticket's Comments. Change nothing outside that folder."
+agent, flip it to ready-for-agent; when they are not, first run Filing gate rules 1, 2 \
+and 5 in docs/agents/issue-tracker.md: a recorded answer or a best practice → write it into the \
+brief, cite it, set ready-for-agent; an open ticket on the same component → fold it in \
+('wontfix — folded into NN-…'). Set ready-for-human (or needs-info) only when rule 3 applies. \
+Append to the ticket's Comments a one-line dated reason that names the cited source or the \
+files you searched. Change nothing outside that folder."
   local rc=$?
   [ "$rc" -ne 0 ] && { err "triage agent exited rc=$rc"; return 1; }
   ok "triage pass finished."
@@ -756,12 +760,16 @@ run_build() {
 Read AGENTS.md and follow the installed Codex do-issue skill through verification, PR creation, \
 and tracker update. This invocation authorizes that existing autonomous workflow. Wait for every \
 started test, CI job and delegated task before your final answer; report an actual blocker when \
-you cannot complete it. Pick the ticket yourself: the lowest-numbered ready-for-agent ticket whose '**Blocked by:**' \
+you cannot complete it. Pick the ticket yourself: a ready-for-agent ticket with a '**Priority:** next' line whose '**Blocked by:**' \
+entries are all done comes first (the lowest-numbered of them); otherwise the lowest-numbered \
+ready-for-agent ticket whose '**Blocked by:**' \
 entries are all done. If the ticket you would otherwise pick is blocked, do NOT stop — follow its \
 blocker chain and build the BLOCKING ticket instead (the deepest one that is itself unblocked and \
 ready-for-agent), so the chain clears from the bottom up. Build it end-to-end, opening a draft PR \
-against ${MAIN_BRANCH} when the local gate is green. Any new issue you need to file belongs in \
-that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
+against ${MAIN_BRANCH} when the local gate is green. Handle every finding through the Filing gate in \
+docs/agents/issue-tracker.md: fix in this PR what a recorded decision or a best practice \
+settles, surface what stays open, file what lies outside this PR, and join an open ticket on \
+the same component first. A new ticket belongs in that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
 nothing and say so. This loop merges its own PR: do not add the merge-queue label (it would hand \
 the PR to the review and merge loops as well)."
   local rc=$?

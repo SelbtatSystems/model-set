@@ -75,6 +75,8 @@ full CI → merge**. `$do-issue` completes the local gate and opens the draft;
    `ready-for-human` or `needs-info`, with a dated reason.
 5. Build one eligible ticket through `$do-issue`, including checks, PR creation
    and tracker update. Follow blocker chains only within the selected folder.
+   Every run handles its findings through the Filing gate in
+   `docs/agents/issue-tracker.md`.
 6. Update `NEEDS-HUMAN.md`, wait, and repeat.
 
 Progress means a new recorded PR branch or a ticket leaving `ready-for-agent`.
@@ -86,9 +88,10 @@ reflog as the fallback when the agent switches back. The final sweep covers only
 branches visited during this run. Other worktrees' PRs are not adopted. Preserve
 `pending-branches` across restarts: deleting it loses the ownership record.
 
-The last QA ticket checks the whole feature. New buildable follow-ups stay in
-this folder and run on later cycles. Its implementation report and human decisions
-remain listed in `NEEDS-HUMAN.md`.
+The last QA ticket checks the whole feature. It fixes in its PR what a recorded
+decision or a best practice settles, files no tickets, and writes its
+implementation report into its own Comments; the QA ticket stays `ready-for-human`,
+so `NEEDS-HUMAN.md` lists it.
 
 ## Logs and recovery
 

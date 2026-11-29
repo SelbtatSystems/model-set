@@ -689,6 +689,23 @@ drain_pending() {
       IFS=$'\t' read -r pr pr_base <<< "$prline"
     fi
     if [ -z "$pr" ] || [ "$pr" = "null" ]; then
+      # "No open PR" also fits a branch whose build committed and never pushed. Dropping that one
+      # hid its work and left its applied migration orphaned, so the next cycle stopped on
+      # "orphaned migration(s) with an empty ledger" (wt2, ticket 40, 2026-11-23). Keep it while
+      # it holds commits that are on neither main nor its remote branch.
+      local unpushed=0
+      if git rev-parse -q --verify "refs/heads/${branch}" >/dev/null 2>&1 \
+        && [ "$(git rev-list --count "origin/${MAIN_BRANCH}..${branch}" 2>/dev/null || echo 0)" -gt 0 ]; then
+        git fetch -q origin "$branch" >>"$LOG_DIR/git.log" 2>&1 || true
+        if ! git rev-parse -q --verify "refs/remotes/origin/${branch}" >/dev/null 2>&1 \
+          || [ "$(git rev-list --count "origin/${branch}..${branch}" 2>/dev/null || echo 0)" -gt 0 ]; then
+          unpushed=1
+        fi
+      fi
+      if [ "$unpushed" = 1 ]; then
+        warn "branch ${branch}: no PR, but it holds unpushed commits — keeping it; resume its build or push it and open the PR"
+        continue
+      fi
       log "branch ${branch}: no open PR (merged or closed) — dropping from state"
       forget_branch "$branch"
       continue
@@ -766,8 +783,12 @@ run_triage() {
   run_claude "$MAIN_MODEL" "$MAIN_CONFIG_DIR" "$MAIN_EFFORT" "$logfile" \
     "/triage Triage every needs-triage ticket in ${TRACKER_DIR} — that folder only. \
 Autonomous run, never prompt: when a ticket's requirements are met and it is buildable by an \
-agent, flip it to ready-for-agent; when they are not, set ready-for-human (or needs-info) and \
-append a one-line dated reason to the ticket's Comments. Change nothing outside that folder."
+agent, flip it to ready-for-agent; when they are not, first run Filing gate rules 1, 2 \
+and 5 in docs/agents/issue-tracker.md: a recorded answer or a best practice → write it into the \
+brief, cite it, set ready-for-agent; an open ticket on the same component → fold it in \
+('wontfix — folded into NN-…'). Set ready-for-human (or needs-info) only when rule 3 applies. \
+Append to the ticket's Comments a one-line dated reason that names the cited source or the \
+files you searched. Change nothing outside that folder."
   local rc=$?
   [ "$rc" -ne 0 ] && { err "triage agent exited rc=$rc"; return 1; }
   ok "triage pass finished."
@@ -849,12 +870,16 @@ run_build() {
   # and lets follow-up issues filed by QA be picked up on later cycles.
   run_claude "$MAIN_MODEL" "$MAIN_CONFIG_DIR" "$MAIN_EFFORT" "$logfile" \
     "/do-issue Work ${TRACKER_DIR} — that folder ONLY, ignore every other tracker. \
-Pick the ticket yourself: the lowest-numbered ready-for-agent ticket whose '**Blocked by:**' \
+Pick the ticket yourself: a ready-for-agent ticket with a '**Priority:** next' line whose '**Blocked by:**' \
+entries are all done comes first (the lowest-numbered of them); otherwise the lowest-numbered \
+ready-for-agent ticket whose '**Blocked by:**' \
 entries are all done. If the ticket you would otherwise pick is blocked, do NOT stop — follow its \
 blocker chain and build the BLOCKING ticket instead (the deepest one that is itself unblocked and \
 ready-for-agent), so the chain clears from the bottom up. Build it end-to-end, opening a PR \
-against ${MAIN_BRANCH} when the local gate is green. Any new issue you need to file belongs in \
-that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
+against ${MAIN_BRANCH} when the local gate is green. Handle every finding through the Filing gate in \
+docs/agents/issue-tracker.md: fix in this PR what a recorded decision or a best practice \
+settles, surface what stays open, file what lies outside this PR, and join an open ticket on \
+the same component first. A new ticket belongs in that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
 nothing and say so. This loop merges its own PR: do not add the merge-queue label (it would hand \
 the PR to the review and merge loops as well)."
   local rc=$?

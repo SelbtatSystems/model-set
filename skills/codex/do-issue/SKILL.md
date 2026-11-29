@@ -44,7 +44,7 @@ The tracker spec — where tickets live, the issue file format, the find-work co
 
 ### 1. Select the ticket
 
-If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue and take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it. A blocker at `in-review` is **not** done: its PR is open and has not merged, so its code is not on `main`. Skip that ticket and take the next startable one.
+If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue. A ticket with a `**Priority:** next` line whose `**Blocked by:**` is `None` or already `done` comes first (the lowest-numbered of them). Otherwise take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it. A blocker at `in-review` is **not** done: its PR is open and has not merged, so its code is not on `main`. Skip that ticket and take the next startable one.
 
 Stop and surface to the user — build nothing — if the ticket is not AFK (`**Triage:** ready-for-human`) or a blocker is still open. If **nothing qualifies** (no `ready-for-agent` ticket with all blockers satisfied), print exactly `<<<NO_OPEN_ISSUES>>>` and stop — nothing else (an autonomous merge loop reads this token to know the backlog is empty).
 
@@ -56,8 +56,8 @@ State the chosen ticket's number and title before going on.
 
 The ticket's **Agent Brief** (or its *What to build* + *Acceptance criteria*) is **the contract** — the spec you build against. Read it in full. From the parent PRD read the *Problem Statement*, *Solution*, *Implementation Decisions* and *Testing Decisions* (the seams step 4 tests at): list its headings first (`rg -n "^## " <PRD>`) and skip the *User Stories* list unless the ticket cites a story, because a PRD can be 5–25k tokens. Then load the owning context the way `docs/agents/domain.md` says: the Core terms of the `**App:**`'s `CONTEXT.md`, a search for any other term, and the ADRs its index names for that area. Never read a whole glossary or ADR folder. Work in glossary vocabulary. If the contract contradicts an ADR, stop and surface it instead of overriding.
 
-**Stopping on a decision — hand the ticket back.** Applies when the build needs a person: contract vs ADR conflict, a scope/product call the code forces, or provider docs that disprove the brief. A ticket left `ready-for-agent` is re-picked every loop cycle and stops the loop after `MAX_FAILS` (pay-adjustments 18, 2026-09-26: three identical stops; ticket 22 never ran). Required, in order:
-1. Append a dated `## Comments` entry: evidence (symbols, command + result, doc links) and the decision as 2–3 lettered options, recommendation first.
+**Stopping on a decision — hand the ticket back.** First run the tracker's *Filing gate* (`docs/agents/issue-tracker.md`). A recorded answer or a general best practice is not a stop: build to it and cite it in the PR body. Stop only for: contract vs ADR conflict, provider docs that disprove the brief, or gate rule 3 (no recorded answer and no best practice). A ticket left `ready-for-agent` is re-picked every loop cycle and stops the loop after `MAX_FAILS` (pay-adjustments 18, 2026-09-26: three identical stops; ticket 22 never ran). Required, in order:
+1. Append a dated `## Comments` entry: evidence (symbols, command + result, doc links), the searches you ran for a recorded answer, and the decision as 2–3 lettered options, recommendation first.
 2. Set `**Triage:**` to `ready-for-human` (product/scope decision) or `needs-info` (waits on an outside fact).
 3. No stray branch: delete an empty one you created; push real work as `wip/<slug>` and name it in the comment.
 4. End with a short summary. Do not print `<<<NO_OPEN_ISSUES>>>`.
@@ -125,6 +125,8 @@ After syncing, rebuild and restart the affected Docker services before testing �
 Discover the repo's quality gate first (`cat package.json`, `ls .github/workflows`), then run the full local check — typecheck · lint · unit tests · build · the E2E specs the change affects. Note the commit SHA it ran on and the commands: the PR body records them (step 6), and the review stage trusts them instead of running the full suite again. Check **each acceptance criterion by executing the actual check** (`agent-browser`, `design-review`, a query, a request, a test run) — never by inspecting code or diffs. A criterion you cannot execute stays unchecked: report it as such, do not claim it.
 
 If this ticket adds a DB migration, apply it to **the current worktree's own database** before testing — each worktree runs a separate DB volume, so tests and runtime exercise that stack, not main's.
+
+**Findings (build, gate, frontend review) → tracker *Filing gate*.** On the screens and in the code this PR touches, fix what a recorded decision or a best practice settles; cite the source or the practice in the PR body. Surface what stays open (rule 3). File what lies outside this PR (rule 4); list it under "Found outside this PR". Join an open ticket on the same component first (rule 5). A contract line "file a follow-up ticket" means: run the Filing gate. Give `frontend-review` the base SHA and this PR's changed files, so it marks each finding `in scope` or `outside`.
 
 ✓ **Done when:** the branch contains `origin/main`, the gate is green, and every acceptance criterion was confirmed by a command you ran — in that order, on that base.
 

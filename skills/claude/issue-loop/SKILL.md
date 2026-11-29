@@ -50,7 +50,8 @@ both current base and head SHAs; it never assumes a previous review passed.
    - `needs-triage` present → run the `triage` skill over the folder (requirements met →
      `ready-for-agent`; not met → `ready-for-human` / `needs-info` with a reason).
    - `ready-for-agent` present → `do-issue` builds the lowest-numbered ticket whose blockers are
-     satisfied, from this folder only, and opens a PR.
+     satisfied, from this folder only, and opens a PR. Every run handles its findings through the
+     Filing gate in `docs/agents/issue-tracker.md`.
    - neither → drain remaining PRs and stop: **all-done** (exit 0), or **NEEDS HUMAN** (exit 2)
      when `ready-for-human`/`needs-info` tickets remain.
 
@@ -64,14 +65,13 @@ both current base and head SHAs; it never assumes a previous review passed.
 
 `to-issues` publishes every set with a final **QA — full implementation review** ticket, blocked by
 all the others, so it runs last. It drives the finished feature in the browser, checks every
-acceptance criterion of every ticket in the folder, patches small defects in place, and files what
-it can't fix as **new issues in the same folder** — `ready-for-agent` for agent-buildable work,
-`ready-for-human` for product/design calls — plus the **implementation report** as a
-`ready-for-human` issue.
+acceptance criterion of every ticket in the folder, fixes in its PR what a recorded decision or a
+best practice settles, files no tickets, and writes its **implementation report** into its own
+Comments; the QA ticket stays `ready-for-human`, so `NEEDS-HUMAN.md` lists it.
 
-The loop needs no special handling for any of that: those follow-ups are just more tickets in the
-folder, so it keeps cycling (triage → build → merge) until no `ready-for-agent` ticket is left,
-then stops — leaving the report and any open decisions listed in `NEEDS-HUMAN.md`.
+The loop needs no special handling for that: once the QA ticket leaves `ready-for-agent`, nothing
+is left to build, so the loop merges its PR and stops — leaving the report and any open decisions
+listed in `NEEDS-HUMAN.md`.
 
 Run one loop per worktree (each has its own Docker stack + DB). Safe next to the docs loop:
 this loop merges only branches it recorded; the docs loop merges only `documentation/*`.

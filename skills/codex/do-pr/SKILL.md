@@ -152,6 +152,10 @@ diff is confirmed in scope.
 4. Triage every correctness finding it returns. For each one, do exactly one of:
    - Fix it on the branch.
    - Dismiss it with a one-line reason.
+   - Route it through the tracker's *Filing gate* — only for a finding that existed before this
+     diff. Patch it on the branch when a recorded decision or a best practice settles it and it lies
+     in code this PR changes (rules 1–2). Otherwise file it through rules 3–5, so it is surfaced,
+     never dropped. A finding that existed before this diff never blocks the merge.
 5. Do not leave a finding unaddressed. "Probably fine" is not a dismissal —
    write the reason.
 
@@ -317,8 +321,9 @@ demands, with no runtime errors.
    If the original snapshot cannot be established, do not reuse its successes
    as evidence for newer code. Follow a repository guard's explicit recovery
    rule: AgCore's draft-skip guard needs a full rerun to refresh draft outputs.
-4. A shell-call timeout is not a CI result. Repeat the watch within this turn;
-   allow about 40 minutes before autonomous mode emits
+4. A shell-call timeout is not a CI result. A full CI run here takes ~20 min
+   on hosted runners and ~35 min on the laptop pool (p95 35.1 min, queue
+   included). Repeat the watch within this turn; allow about 40 minutes before autonomous mode emits
    `<<<MERGE_BLOCKED #N ci-timeout>>>`. Never merge on pending checks. If new
    fixes or another base merge change HEAD, repeat affected gates and wait for
    CI on the new head before merging.

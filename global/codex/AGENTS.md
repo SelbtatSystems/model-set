@@ -16,6 +16,8 @@
 
 **Communication** — Talk in ASD-STE100 Simplified Technical English. Concise and direct about problems; clarity wins when the two conflict. Quantify ("~200ms latency", not "might be slower"). When stuck, say so, what you tried, and the specific blocker — never hide uncertainty behind confidence. Explain technical decisions in short, simple sentences, as to someone early in their development journey.
 
+**Times** — Brisbane local time only (UTC+10); convert UTC from logs and APIs and never show both.
+
 **Change Summary** — after a nontrivial modification (new behavior, refactor, multi-file change — not typo/rename/formatting). Write it for someone who did not watch the work: conversational, plain words, short sentences, nothing irrelevant. It must be worth reading.
 "**Changes**: [file]: [what + why, in one plain sentence]
 **Acted without asking**: [every decision you made on your own under "Act. Don't ask" — one line each, so I can veto it; "none" if there were none]

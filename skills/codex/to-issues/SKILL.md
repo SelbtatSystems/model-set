@@ -104,13 +104,13 @@ Every published set ends with one more issue: **QA — full implementation revie
 `**Triage:** ready-for-agent`, and **blocked by every other issue in the set** so it can only run
 once the feature is built. Its *What to build* is the same each time:
 
-> Drive the finished feature end-to-end in the browser as a real user would, then verify **every
-> acceptance criterion of every issue in this folder** is actually met by the running app. Patch
-> small defects as you go, in this issue. Anything too large to fix here becomes a **new follow-up
-> issue in this same folder** — `ready-for-agent` when an agent can build it, `ready-for-human`
-> when it needs a product or design decision that is not yours to make. Finish by writing the
-> **implementation report** as a new `ready-for-human` issue in this folder: what shipped, what
-> each criterion verified against, and every open question left behind.
+> Drive the finished feature end-to-end in the browser as a real user would, then verify the
+> PRD's user stories against the running app at every display size. Handle each finding through
+> the tracker's *Filing gate*: fix in this PR what a recorded decision or a best practice settles.
+> **File no tickets.** Write one **implementation report** in this issue's `## Comments`: what
+> shipped, what each story was checked against, each defect left (component, measured fact, why it
+> was not fixed here), and each open question with its options and a recommendation. At close, set
+> this issue `ready-for-human`, not `done`: the report is how the open points are surfaced, and the
+> owner closes it.
 
-Nothing else about the QA slice is special — the implementation loop keeps picking up whatever
-follow-ups it files until no `ready-for-agent` issue remains.
+The QA slice files no tickets, so the loop ends after it.

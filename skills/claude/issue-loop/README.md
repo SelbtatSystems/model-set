@@ -1,9 +1,8 @@
 # issue-loop — drive one tracker folder to done
 
 Point it at a folder of issues and it works them all: triages what needs triaging, builds every
-`ready-for-agent` ticket, merges each PR, follows up on whatever the closing QA ticket discovers,
-and stops when nothing is left for an agent — leaving an implementation report and any open
-decisions for you.
+`ready-for-agent` ticket, merges each PR, and stops when nothing is left for an agent — leaving
+the closing QA ticket's implementation report and any open decisions for you.
 
 All agents are `claude`; you choose the models.
 
@@ -69,6 +68,8 @@ The folder's own `**Triage:**` lines decide what happens — the script counts t
 agent can misreport progress. It only merges PRs from branches **it recorded**
 (`issue-loop-logs/pending-branches`), so it never touches the docs loop's or your own PRs.
 
+Every run handles its findings through the Filing gate in `docs/agents/issue-tracker.md`.
+
 ### Triage behaviour
 
 `needs-triage` tickets get a triage pass first: requirements met and agent-buildable →
@@ -79,13 +80,13 @@ dated one-line reason on the ticket.
 
 `to-issues` ends every published set with a **QA — full implementation review** ticket, blocked by
 all the others so it runs last. It drives the finished feature in the browser, checks every
-acceptance criterion of every ticket in the folder against the running app, patches small defects
-in place, and files what it cannot fix as **new tickets in the same folder** —
-`ready-for-agent` for agent-buildable work, `ready-for-human` for product/design calls — then
-writes the **implementation report** as a `ready-for-human` ticket.
+acceptance criterion of every ticket in the folder against the running app, fixes in its PR what
+a recorded decision or a best practice settles, files no tickets, and writes its
+**implementation report** into its own Comments; the QA ticket stays `ready-for-human`, so
+`NEEDS-HUMAN.md` lists it.
 
-The loop needs no special handling for that: those follow-ups are just more tickets, so it keeps
-cycling until no `ready-for-agent` ticket remains.
+The loop needs no special handling for that: once the QA ticket leaves `ready-for-agent`, nothing
+is left to build, so the loop stops.
 
 ### How you find out what needs you
 

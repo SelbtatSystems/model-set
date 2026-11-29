@@ -69,9 +69,11 @@ Show counts and a one-line summary per issue. Let the maintainer pick.
 
 ## Triage a specific issue
 
-1. **Gather context.** Read the full issue (body, comments, labels, reporter, dates). Parse any prior triage notes so you don't re-ask resolved questions. Explore the codebase using the project's domain glossary, respecting ADRs in the area. Then run two checks:
+1. **Gather context.** Read the full issue (body, comments, labels, reporter, dates). Parse any prior triage notes so you don't re-ask resolved questions. Explore the codebase using the project's domain glossary, respecting ADRs in the area. Then run four checks:
    - **Redundancy** — search for an existing implementation of the requested behaviour by domain concept, not just the request's wording, and for a merged PR or commit that names this ticket. Report where you looked. A hit is an *already implemented* outcome (step 5).
    - **Prior rejection** — surface any earlier rejection that resembles this issue: read `.out-of-scope/*.md` if the project keeps one, otherwise grep closed/archived issues for `wontfix` — that is where most projects keep the reasoning.
+   - **Recorded answer or best practice** — search the owning context's `ADR-INDEX.md`, `CONTEXT.md` `## Language`, the app `DESIGN.md`, the `PRD.md`, and the Comments of open and done tickets in the folder; then ask whether general best practice settles it (tracker *Filing gate*, rules 1–2). Cite each hit.
+   - **Open duplicate** — an open ticket on the same component or rule. A hit → append this finding to that ticket's Comments and set this one `wontfix — folded into NN-…`.
 
 2. **Recommend.** Tell the maintainer your category and state recommendation with reasoning, plus a brief codebase summary relevant to the issue. Wait for direction.
 
@@ -81,7 +83,7 @@ Show counts and a one-line summary per issue. Let the maintainer pick.
 
 5. **Apply the outcome:**
    - `ready-for-agent` — post an agent brief comment ([AGENT-BRIEF.md](AGENT-BRIEF.md)).
-   - `ready-for-human` — same structure as an agent brief, but note why it can't be delegated (judgment calls, external access, design decisions, manual testing).
+   - `ready-for-human` — only when neither a recorded decision nor general best practice answers it (tracker *Filing gate*, rule 3), or the work needs outside access or manual testing. Same structure as an agent brief. Name what you searched. A judgment call that a recorded rule or a best practice settles is `ready-for-agent`, with the source cited.
    - `needs-info` — post triage notes (template below).
    - **Already implemented** (step 1's redundancy hit) — if a merged PR built this very ticket, set it `done` with a dated `## Comments` line linking the PR. If the behaviour exists elsewhere, close it `wontfix`, pointing to where it lives. Neither is a rejection, so neither goes to `.out-of-scope/`.
    - `wontfix` (bug) — polite explanation, then close.

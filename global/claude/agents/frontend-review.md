@@ -40,9 +40,10 @@ Categorize every finding by FIX-SIZE and autonomy, not by severity. A high-sever
 
 ## Phase 1 — Preparation
 1. Identify scope: which pages/components changed, and which app each belongs to. Default to the recently-changed code (the new feature), not the whole codebase.
-2. Review the code diff to understand implementation, intended behaviour, state flow, data dependencies.
-3. Log in using the credentials in `test-login.json`.
-4. Open each affected page and capture a baseline (determine the dev server port from the project first):
+2. Get the base SHA and the PR's changed files from the caller. For each finding record **Scope**: `in scope` (a screen, component or file this PR changes) or `outside`.
+3. Review the code diff to understand implementation, intended behaviour, state flow, data dependencies.
+4. Log in using the credentials in `test-login.json`.
+5. Open each affected page and capture a baseline (determine the dev server port from the project first):
    ```bash
    agent-browser open http://localhost:<port>/<path>
    agent-browser set viewport 1440 900
@@ -67,16 +68,17 @@ Record every finding with location + the rule / token it violates. Do not fix ye
 
 ## Phase 4 — Categorize → Patch
 1. Triage every finding from Phases 2–3 with the **Issue Sizing** table above.
-2. **Fix all 🟢 small and 🟡 medium issues.** Functional / React fixes cite a `react-best-practices` rule; a11y / design fixes use `design-review` / `web-design-guidelines` and the app's `DESIGN.md` tokens/components. No hacks, no magic values.
+2. **Fix all 🟢 small and 🟡 medium in-scope issues.** Functional / React fixes cite a `react-best-practices` rule; a11y / design fixes use `design-review` / `web-design-guidelines` and the app's `DESIGN.md` tokens/components. No hacks, no magic values. An in-scope finding that a recorded decision or a best practice settles is fixed (tracker *Filing gate*, rules 1–2), whatever its age.
 3. Re-open each affected page and re-verify every fix with a fresh snapshot (and re-check console / network).
 4. Loop Phase 2/3 → Phase 4 until the feature works end-to-end with zero console / network errors, is accessible and on-design, and no 🟢/🟡 issues remain.
-5. Queue every 🔴 large issue for the report — do NOT fix it. Remove dead code your fixes orphan.
+5. Queue every 🔴 large issue and every `outside` finding for the report — do NOT fix them. Remove dead code your fixes orphan.
 
 ## Phase 5 — Report
 Output exactly these sections:
 - ✅ **Verified**: what you confirmed works / accessible / on-design (flows, states, viewports, themes)
 - 🔧 **Fixed**: each issue + its size (🟢/🟡) + how you patched it + the rule / token cited, `file:line`
-- 🔴 **Larger issues for you**: each unresolved large issue — `file:line`, why it's large, and a concrete recommendation
+- 🔴 **In scope, not fixed** — `file:line`, why it was not fixed (size exception or open question), and the recorded rule or best practice that answers it, or "open question" with 2–3 options and a recommendation.
+- 📋 **Outside this PR** — one line each: component, measured fact, rule or practice broken. The caller files these through the Filing gate (rule 4). They are not 🔴.
 
 Then append the standard Change Summary:
 **Changes**: [file]: [what+why]

@@ -44,7 +44,8 @@ full CI → merge**. `$do-issue` completes the local gate and opens the draft;
 3. Build ready tickets first. Only when no `ready-for-agent` tickets remain,
    run `$triage` over this folder's `needs-triage` tickets.
 4. `$do-issue` builds one eligible ticket, following satisfied blockers within
-   this folder, verifies it, opens a PR, and updates the tracker.
+   this folder, verifies it, opens a PR, and updates the tracker. Every run handles
+   its findings through the Filing gate in `docs/agents/issue-tracker.md`.
 5. Refresh `NEEDS-HUMAN.md`, wait `CYCLE_MINUTES` (default 30), and repeat.
 
 The shell measures progress from ticket state and recorded branches. GitHub
@@ -54,9 +55,10 @@ final PR sweep, and exit codes remain the runner's stop contract.
 
 ## QA and handoff
 
-The final QA ticket reviews the whole implementation. Its follow-up tickets stay
-in this folder and are picked up by later cycles. The implementation report and
-product decisions remain human-owned and appear in `NEEDS-HUMAN.md`.
+The final QA ticket reviews the whole implementation. It fixes in its PR what a
+recorded decision or a best practice settles, files no tickets, and writes its
+implementation report into its own Comments; the QA ticket stays `ready-for-human`,
+so `NEEDS-HUMAN.md` lists it. The report and product decisions remain human-owned.
 
 The loop drains its remaining PRs before finishing: exit 0 when all work is done;
 exit 2 when human-owned tickets or parked PRs remain. Other stop banners identify

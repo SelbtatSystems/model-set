@@ -35,6 +35,12 @@ production path and its relevant callers, tests, and old behaviour. Cover:
 - Documented standards that tooling does not already check. Report duplication
   or complexity only when it causes a concrete maintenance or correctness cost;
   do not expand this into an unrelated cleanup project.
+- **Smells, at most 3, not blocking.** After the checks above, read
+  `~/.claude/skills/two-axis-review/smells.md` and match it against the product code
+  this diff adds. Report only the three that cost the next reader most, one line each:
+  name, file:line, the fix. They go under their own `Smells (not blocking)` heading and
+  are not findings. "None" is a good answer. A smell that gives a wrong outcome is a
+  finding, not a smell. Skip this on a follow-up check.
 
 Trace and challenge each candidate yourself: inspect callers and guards before
 reporting it. Give the triggering input/state, the wrong outcome, and file/line

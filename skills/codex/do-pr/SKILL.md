@@ -160,7 +160,11 @@ diff is confirmed in scope.
      diff. Patch it on the branch when a recorded decision or a best practice settles it and it lies
      in code this PR changes (rules 1–2). Otherwise file it through rules 3–5, so it is surfaced,
      never dropped. A finding that existed before this diff never blocks the merge.
-5. Do not leave a finding unaddressed. "Probably fine" is not a dismissal —
+5. Smells, at most 3, not blocking: match the smell baseline of `skills/code-review/SKILL.md`
+   against the product code the diff adds. List them in the PR comment under
+   `Smells (not blocking)`, or write `Smells: none`. Do not patch, file or count them. A smell
+   that gives a wrong outcome is a finding, not a smell.
+6. Do not leave a finding unaddressed. "Probably fine" is not a dismissal —
    write the reason.
 
 **Do not continue until:** every correctness finding is fixed or explicitly

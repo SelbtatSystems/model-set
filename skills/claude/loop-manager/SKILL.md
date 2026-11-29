@@ -23,83 +23,114 @@ command and he types it.
 
 ---
 
-## The architecture (phase 1, from 2026-11-27)
+## The architecture (phase 2, from the cut-over in ticket 13)
 
-Three runner kinds work trackers. All three live in `~/.claude/skills/issue-loop/scripts/`
-(Codex twins in `~/.codex/skills/issue-loop/scripts/`) and call the same skills with the same
-prompts: `/triage`, `/do-issue`, `/do-pr auto #N`.
+Four runner kinds work trackers. All four live in `~/.claude/skills/issue-loop/scripts/`
+(Codex twins in `~/.codex/skills/issue-loop/scripts/`) and call the same skills: `/triage`,
+`/do-issue`, `/do-pr review #N`, `/do-pr merge #N sha=<stamp>`, `/do-pr auto #N`.
+
+```
+build loops (wt1, wt2) → queue → review loop (wt4) → reviewed → merge loop (wt3) → merged
+```
 
 | Runner | Does | Argument |
 |---|---|---|
-| `build-loop.sh` | builds only: sync → pick a startable ticket → `/do-issue` → queue the PR → wait `BUILD_WAIT_MINUTES` (30) → next ticket | the tracker folder — **required** |
-| `merge-loop.sh` | merges only: take the queued PR with the fewest attempts, then the oldest → `/do-pr auto #N` → next PR **at once** | none — it serves the queue |
+| `build-loop.sh` | builds only: gate (skip the turn if more than 4 PRs are in the pipeline) → sync → pick a startable ticket → `/do-issue` → label the PR `merge-queue` and queue it → back to the base branch → next ticket **at once** (`BUILD_WAIT_MINUTES` 0) | the tracker folder — **required** |
+| `review-loop.sh` | reviews only: discovery → claim the oldest `queued` PR → `/do-pr review #N` (review, fix, small tests, commit locally, **no push**) → stamp it `reviewed` → back to the base branch → next PR at once | none — it serves the queue |
+| `merge-loop.sh` | merges only: discovery → claim the oldest `reviewed` PR → `/do-pr merge #N sha=<stamp>`; none reviewed → the oldest `queued` PR → the full `/do-pr auto #N` → next PR **at once** | none — it serves the queue |
 | `issue-loop.sh` | the old all-in-one row: sync → merge its own PR → triage → build → wait | the tracker folder — **required** |
 
-`issue-loop.sh` is unchanged and stays the fallback. Sven can go back to it at any time.
+`issue-loop.sh` stays the fallback. Sven can go back to it at any time. **Stopping the review
+loop turns phase 2 off:** nothing is then `reviewed`, so the merge loop does the full
+`/do-pr auto` on every PR, oldest first — phase 1.
 
-**Worktree map (phase 1):**
+**Worktree map (phase 2):**
 
 | Worktree | Runs |
 |---|---|
 | `/home/sven/Projects/agcore-wt1` | build loop, tracker A |
 | `/home/sven/Projects/agcore-wt2` | build loop, tracker B |
 | `/home/sven/Projects/agcore-wt3` | the one merge loop of this machine |
-| `/home/sven/Projects/agcore-wt4` | **reserved** for the phase-2 helper merge agent — start nothing there |
+| `/home/sven/Projects/agcore-wt4` | the one review loop of this machine (base `chore/wt4-loop-base`) |
 
-Until the cut-over (ticket 05) the old issue loops still run. The map is the target, not a fact:
-**discover what runs where every time** (next section).
+Until the cut-over (ticket 13) phase 1 runs and wt4 is free for Sven's sessions. The map is the
+target, not a fact: **discover what runs where every time** (next section).
 
 **The rules that explain the split:**
 
-* **One PR at a time in the merge loop**, fewest attempts first, then oldest `queued_at`, across
-  both trackers. No parallel `/do-pr` in phase 1.
-* **The merge loop merges only PRs a build loop queued.** A PR opened by hand, by `issue-loop.sh`,
-  by docs-loop (`documentation/`) or by admin-loop (`admin-panel/`) is never touched.
-* **Merged-blocker rule:** a blocker counts as done only when its `**Triage:**` is `done`/`wontfix`
-  **and** its PR has merged (or it has no PR in the queue or parked file). `do-issue` marks a ticket
-  `done` when it *opens* the PR, so without this rule a builder would build on code that is not on
-  `main`. The build log says `treating as NOT done (PR not merged yet): 03-x.md`.
+* **The label `merge-queue` is the one entry signal.** Any agent adds it when its PR is complete;
+  the build loops add it too. Discovery (`queue_discover`, one `gh pr list` call) runs in the
+  review loop and in the merge loop before every claim: it queues each new labelled PR and drops
+  every unclaimed row whose PR is no longer open with the label. Docs-loop (`documentation/`),
+  admin-loop (`admin-panel/`) and the Codex maintenance loop merge their own PRs and are never
+  touched, even with the label. A PR without the label is never touched.
+* **States, one per PR:** `queued → reviewing → reviewed → merging → merged`, or `parked` from any
+  stage. A loop works only on a PR it **claimed** (`claimed_by` = `<pid>@<worktree>`), so two
+  agents never work on one PR. A dead loop's claim goes back to its earlier state on the next
+  claim or discovery; a loop that stops gives its claim back on exit.
+* **Order:** fewest attempts, then oldest `queued_at`. The merge loop takes `reviewed` PRs before
+  `queued` ones; it is never idle while a PR waits. `attempts` counts inconclusive runs of both
+  stages together; `MAX_FAILS` (3) of them park the PR.
+* **The stamp** (`pr-stamps.tsv`) records the commit the review ended on. The merge stage trusts it
+  only while that commit is in the branch history and reviews only the commits after it; a stamp
+  the branch no longer contains is dropped and the full `/do-pr auto` runs.
+* **The review loop never pushes.** All worktrees share one git store (`AgCore/.git`): the merge
+  loop sees the review commits on the local branch and pushes once before `gh pr ready`.
+* **The gate:** a build loop skips its turn while **more than 4 PRs are in the pipeline**
+  (queued, reviewing, reviewed, merging; parked PRs do not count), log line
+  `skip: N PRs in the pipeline (more than 4) — no build this turn`. This replaces the manual pause
+  at more than 2 waiting PRs — do not pause build loops by hand for queue length.
+* **A ticket is `done` only after its PR merged.** `do-issue` sets `in-review` when it opens the
+  PR; the agent that merges sets `done`. A ticket blocked by an `in-review` ticket waits; every
+  other startable ticket still builds. The merged-blocker rule stays as a second guard (a `done`
+  blocker whose PR is still queued or parked counts as not done; the build log says
+  `treating as NOT done (PR not merged yet): 03-x.md`).
 * **Every worktree keeps its own database.** Every loop syncs `main` and applies migrations with
   the same stop rules as `issue-loop.sh`.
 * **Claude phases use Opus at high effort by default**, on the primary account `~/.claude`.
-  `MAIN_MODEL`/`PR_MODEL` choose another coordinator (e.g. `fable`); helpers keep the model in
-  their agent file. Sessions compact at 400k context (`AGENT_COMPACT_WINDOW`).
+  `MAIN_MODEL`/`PR_MODEL` choose another coordinator (e.g. `fable`); the review loop uses the
+  `PR_*` knobs of its own tab. Helpers keep the model in their agent file. Sessions compact at
+  400k context (`AGENT_COMPACT_WINDOW`).
 
 **Shared state — one directory per machine,** `~/.local/state/agcore/` (`LOOP_STATE_DIR`):
 
 | File | Columns (tab-separated, no header) | Writers |
 |---|---|---|
-| `pr-queue.tsv` | `queued_at` (ISO UTC) · `pr` · `branch` · `tracker` · `ticket(s)` (comma list or `-`) · `worktree` | build loops append; only the merge loop removes |
-| `pr-parked.tsv` | the six queue columns · `parked_at` · `reason` | merge loop |
-| `loop-metrics.tsv` | `time` · `loop` (`build:<tracker>` or `merge`) · `worktree` · `event` · `pr/ticket` · `seconds` | both |
+| `pr-queue.tsv` | `queued_at` (ISO UTC) · `pr` · `branch` · `tracker` · `ticket(s)` (comma list or `-`) · `worktree` · `state` · `claimed_by` · `claimed_from` · `attempts` (a six-column row reads as `queued`, unclaimed, 0) | build loops and discovery append; review and merge loops claim and release; the merge loop and discovery remove |
+| `pr-parked.tsv` | the first six queue columns · `parked_at` · `reason` | review and merge loops |
+| `pr-stamps.tsv` | `pr` · `reviewed_sha` · `tier` · `findings` · `fixed` · `time` | review loop; leaves with its PR |
+| `loop-metrics.tsv` | `time` · `loop` (`build:<tracker>`, `review` or `merge`) · `worktree` · `event` · `pr/ticket` · `seconds` | every split runner |
 
-Every write takes `flock` on `.pr-queue.lock` (queue and parked together) or `.loop-metrics.lock`,
-writes a temp file and `mv`s it over. **Never edit these files in place** — use the recipes below.
-The files appear the first time a build or merge loop starts (`state_init`).
+Every write takes `flock` on `.pr-queue.lock` (queue, parked and stamps together) or
+`.loop-metrics.lock`, writes a temp file and `mv`s it over. **Never edit these files in place** —
+use the recipes below. The files appear the first time a split runner starts (`state_init`).
 
 Metrics events: `build_start`, `build_end:<ok|failed|no_progress|no_work>`, `queued`,
-`merge_start`, `merge_end:<merged|blocked|inconclusive|closed>`, `dequeued:<merged|closed|parked>`
-(seconds = time since `queued_at`), `idle_start`, `idle_end` (seconds idle).
+`review_start`, `review_end:<reviewed|blocked|inconclusive|merged|closed>`,
+`merge_start:<merge|full>` (phase 1: `merge_start`), `merge_end:<merged|blocked|inconclusive|closed>`,
+`dequeued:<merged|closed|parked|gone>` (seconds = time since `queued_at`; `gone` = discovery
+dropped it), `idle_start`, `idle_end` (seconds idle; a gated build loop is idle).
 
 **Locks:**
 
 | Lock | Path | Shared with |
 |---|---|---|
-| worktree | `<worktree>/issue-loop-logs/loop.lock` | `issue-loop.sh`, both split runners |
+| worktree | `<worktree>/issue-loop-logs/loop.lock` | `issue-loop.sh`, every split runner |
 | tracker | `~/.cache/issue-loop/<tracker path, / → _>.lock` | `issue-loop.sh`, build loop |
 | machine | `~/.cache/issue-loop/merge-loop.lock` | merge loop only |
+| machine | `~/.cache/issue-loop/review-loop.lock` | review loop only |
 
 So `issue-loop.sh` and the split runners refuse each other on one worktree or one tracker.
 `issue-loop.sh` accepts a lock owner as live only when its command line contains `issue-loop.sh`,
 so each split runner re-executes itself once with the process name
-**`build-loop.sh[issue-loop.sh]`** or **`merge-loop.sh[issue-loop.sh]`**. That is what `ps` shows.
+**`build-loop.sh[issue-loop.sh]`**, **`review-loop.sh[issue-loop.sh]`** or
+**`merge-loop.sh[issue-loop.sh]`**. That is what `ps` shows.
 
-**Phase 2** — a helper merge agent in wt4, or a split of `/do-pr` into a review stage and a
-CI/merge stage. Not built. **The rule (ticket 03):** consider phase 2 only if more than 2 PRs wait
-for more than ~20 % of the time, measured over one week of phase 1 with
-`loop-report --since 7d` (its last *Queue length* lines print the share and the verdict). Sven
-decides; you bring the numbers: the share, max waiting PRs, merge time median/p90, queued → merged
-median/p90, and the merge loop's idle share.
+**Numbers to bring Sven** (`loop-report --since 7d`): merge time median/p90 (phase 1: 44.9 min,
+p90 1.4 h), review time median/p90, queued → merged median/p90 (phase 1: 2.0 h, p90 3.5 h), the
+share of merges that had a review stamp, the share of time with more than 2 waiting (phase 1:
+22.9 %), and the idle share of each loop. The phase-1 verdict line ("consider phase 2") is
+history once phase 2 runs.
 
 ---
 
@@ -158,18 +189,25 @@ for name in ("pr-queue.tsv", "pr-parked.tsv"):
     for r in rows:
         line = "  #%s %s  queued %s ago  %s  ticket %s  from %s" % (
             r[1], r[2], age(r[0]), os.path.basename(r[3]), r[4], os.path.basename(r[5]))
-        if len(r) >= 8:
+        if name == "pr-parked.tsv" and len(r) >= 8:
             line += "  parked %s ago: %s" % (age(r[6]), r[7])
+        elif name == "pr-queue.tsv":
+            r += ["queued", "-", "-", "0"][len(r) - 6:]          # a six-column row reads as queued
+            line += "  %s%s  attempts %s" % (r[6], " by " + r[7] if r[7] != "-" else "", r[9])
         print(line)
 PY
-ls <merge-worktree>/issue-loop-logs/merge-attempts-* 2>/dev/null   # attempts per PR (merge order)
+cut -f1,6 ~/.local/state/agcore/pr-stamps.tsv 2>/dev/null   # reviewed PRs and when they were stamped
 ```
 
-Waiting PRs = queued PRs minus the one the merge loop works on now:
+`by <pid>@<worktree>` names the loop that holds the PR now (review loop: `reviewing`, merge loop:
+`merging`). Waiting and pipeline counts:
 
 ```bash
-~/.claude/skills/loop-manager/scripts/waiting-prs.sh      # prints waiting=N
+~/.claude/skills/loop-manager/scripts/waiting-prs.sh      # prints waiting=N pipeline=M
 ```
+
+`waiting` = PRs no loop holds (queued or reviewed); `pipeline` = queued + reviewing + reviewed +
+merging — above 4 the build loops skip their turn.
 
 For an old issue loop, its queue is its own ledger: `<worktree>/issue-loop-logs/pending-branches`
 and `parked-prs`. Check each branch on GitHub:
@@ -179,7 +217,7 @@ and `parked-prs`. Check each branch on GitHub:
 `issue-loop-logs/`:
 
 ```bash
-f=$(ls -t <worktree>/issue-loop-logs/{build,merge,triage}-*.log 2>/dev/null | head -1)
+f=$(ls -t <worktree>/issue-loop-logs/{build,review,merge,triage}-*.log 2>/dev/null | head -1)
 echo "$f  last write $(stat -c %y "$f" | cut -c1-16)"
 python3 - "$f" <<'PY'
 import json, sys
@@ -298,14 +336,15 @@ whatever the pool says.
 then the numbers. Example shape:
 
 ```
-Loops: 3 running, 0 stopped.
+Loops: 4 running, 0 stopped.
 - wt1 build loop · find-workers-overhaul · building 05-x.md for 52 min ("running the jest suite")
-- wt2 build loop · stripe-subscription-billing · idle 20 min: 2 ready, both wait on #3150
-- wt3 merge loop · /do-pr #3150, attempt 1, 31 min ("CI running, 9 of 16 checks green")
+- wt2 build loop · stripe-subscription-billing · idle 20 min: 2 ready, both wait on #3150 (in-review)
+- wt4 review loop · /do-pr review #3152, attempt 1, 14 min ("security reviewer running")
+- wt3 merge loop · /do-pr merge #3150 (reviewed), attempt 1, 21 min ("CI running, 9 of 16 checks green")
 - VPS: no loops.
-Queue: 2 waiting — #3151 (1.8 h), #3152 (40 min). Parked: #3140, blocked: security finding (27 h).
+Pipeline: 3 of 4 — #3150 merging, #3152 reviewing, #3151 reviewed (1.8 h). Parked: #3140, blocked: security finding (27 h).
 Tickets: find-workers-overhaul 3 done / 2 ready (1 startable) · stripe-… 9 done / 2 ready (0 startable).
-Last 24 h: 4 built, 3 merged; build median 1.4 h, merge median 38 min; >2 waiting 0 % of the time.
+Last 24 h: 4 built, 3 merged (2 with a review stamp); review median 18 min, merge median 27 min.
 CI: PR runs max 19 min; laptop pool online, 2 idle, CI_RUNNER not set (hosted).
 ```
 
@@ -315,8 +354,8 @@ CI: PR runs max 19 min; laptop pool online, 2 idle, CI_RUNNER not set (hosted).
 
 Arm a background watch when Sven asks, and re-arm it after every event and after every restart
 (a restarted loop has a new PID). Report: a loop exiting, a PR merging, a new PR, a PR queued, a
-PR parked, and **the queue holding more than 2 waiting PRs**. Put the cause and the fix (or the
-restart command) in the same message.
+PR parked, and **more than 4 PRs in the pipeline** (the build loops skip their turn). Put the cause
+and the fix (or the restart command) in the same message.
 
 Run it as a background command (it is a long wait, never a foreground call). The watch prints
 the change and exits, so each event reaches you once as a notification. It polls every 10 min:
@@ -327,13 +366,13 @@ calls per hour that every loop on this machine shares; `ssh vps` is one connecti
 ~/.claude/skills/loop-manager/scripts/fleet-watch.sh <parent loop PIDs from discovery>
 ```
 
-It prints: each PID `alive`/`EXITED`, the queued and parked PRs (with park reason), `QUEUE OVER 2`,
+It prints: each PID `alive`/`EXITED`, the queued PRs (with state) and parked PRs (with park reason), `PIPELINE OVER 4`,
 the newest agent log per worktree (`running`/`finished`), the open PRs on GitHub, and the VPS loop count.
 
 Read the diff: `EXITED` → diagnose (next section); an `open #N` that left → check
 `gh pr view N --json state` (merged or closed); a new `parked` line → read the reason and the PR
-comment; `QUEUE OVER 2` → name the waiting PRs and their ages, and the merge loop's current PR and
-its run time; a `session … finished` line, or a new log name → an agent session ended: run the
+comment; `PIPELINE OVER 4` → name the PRs with state and age, and the review and merge loops'
+current PRs and run times (the gate is working; say whether a stage is stuck); a `session … finished` line, or a new log name → an agent session ended: run the
 retro (*Retro after each session* below). One `gh unreachable` is a blip; say so only if it repeats.
 
 ---
@@ -389,16 +428,16 @@ A ticket's state is the `**Triage:**` line in its file: `ready-for-agent` · `re
 grep -h '^\*\*Triage:' memory/AgCore/planning/issues/<slug>/issues/*.md | sort | uniq -c
 ```
 
-Per-worktree loop state, in `<worktree>/issue-loop-logs/` (all three runners use this `LOG_DIR`):
+Per-worktree loop state, in `<worktree>/issue-loop-logs/` (every runner uses this `LOG_DIR`):
 
 | File | Meaning |
 |---|---|
 | `loop.lock` | the worktree lock: PID, worktree, start time of the loop that holds it |
 | `pending-branches` | **issue-loop only:** the branches it will merge — its ledger. The merge loop does not read it |
 | `parked-prs` | **issue-loop only:** PRs blocked at a gate |
-| `merge-attempts-<pr>` | retry counter for one PR (issue loop and merge loop; merge order and the park limit use it) |
+| `merge-attempts-<pr>` | **issue-loop only** (and phase-1 merge loop): retry counter for one PR. The phase-2 review and merge loops count attempts in the queue's `attempts` column |
 | `git.log` · `gh.log` · `db.log` | append-only command output |
-| `build-*.log` · `triage-*.log` · `merge-*.log` | one file per agent run, stream-JSON (Codex: JSONL + `.final.txt`) |
+| `build-*.log` · `triage-*.log` · `review-*.log` · `merge-*.log` | one file per agent run, stream-JSON (Codex: JSONL + `.final.txt`) |
 | `<tracker>/NEEDS-HUMAN.md` | rewritten by issue and build loops: tickets waiting on a person, and parked PRs |
 
 To read what an agent concluded, pull the final message out of its log:
@@ -460,12 +499,16 @@ docs = `docs-loop.sh`, admin = `admin-loop.sh`.
 | `TOO MANY BLOCKED UNITS` / `TOO MANY FAILED DOCS RUNS` | docs | 1 | 5 `DOCS_BLOCKED` in a row (read the queue's blocked reasons — usually one shared cause such as a red suite) / 3 runs with no sentinel (read the run logs). |
 | `DOCS SATURATED` / `DOCS COMPLETE` / `MAX CYCLES REACHED` | docs | 0 | Not failures. Saturated: two critique passes found nothing. Complete: check that the run wrote a `.final.txt` before you believe it. Give it work or leave it off. |
 
-Non-stop banners you will see: `BUILD LOOP STARTING — <tracker>`, `MERGE LOOP STARTING — <queue>`,
-`CYCLE N DONE — waiting 30m so the merge loop keeps up` (after a build, `BUILD_WAIT_MINUTES`),
-`CYCLE N DONE — next cycle starts now (no merge wait)` (`BUILD_WAIT_MINUTES=0`), `CYCLE N DONE — waiting 30m`,
-`MERGE CYCLE N DONE — next PR starts now`, `MERGE CYCLE N DONE — waiting 5m`.
+Non-stop banners you will see: `BUILD LOOP STARTING — <tracker>`, `REVIEW LOOP STARTING — <queue>`,
+`MERGE LOOP STARTING — <queue>`, `CYCLE N DONE — next cycle starts now (no merge wait)` (after a
+build; `BUILD_WAIT_MINUTES` default 0), `CYCLE N DONE — waiting 30m so the merge loop keeps up`
+(only with `BUILD_WAIT_MINUTES` > 0), `CYCLE N DONE — waiting 30m`, `REVIEW CYCLE N DONE — next PR
+starts now`, `MERGE CYCLE N DONE — next PR starts now`, `MERGE CYCLE N DONE — waiting 2m`.
+`REPEATED INCONCLUSIVE REVIEWS` (review, exit 1) is the review loop's twin of
+`REPEATED INCONCLUSIVE MERGES`: several different PRs ended without a verdict — read the last
+`review-*.log` files.
 
-### Warnings that are not stops (merge and build loops)
+### Warnings that are not stops (build, review and merge loops)
 
 | Warning | Meaning | Fix |
 |---|---|---|
@@ -474,9 +517,15 @@ Non-stop banners you will see: `BUILD LOOP STARTING — <tracker>`, `MERGE LOOP 
 | `parked … branch mismatch: PR head is X, queue says Y` | The queue line names the wrong branch. | Check the PR; fix the line, then re-queue (recipe below). |
 | `parked … inconclusive after 3 attempts` | One PR ended 3 times with no verdict. | Read its merge logs and PR comments; fix, then re-queue. |
 | `parked … blocked: <reason>` | `/do-pr` found a real blocker and commented it on the PR. | Summarise the finding for Sven. Re-queue after the fix. |
-| `retrying #N (attempt 2)` | The previous run had no sentinel. Other PRs go first. | None. |
+| `retrying #N (attempt 2)` / `retrying the review of #N (attempt 2)` | The previous run (either stage — they share the count) had no sentinel. Other PRs go first. | None. |
+| `skip: N PRs in the pipeline (more than 4) — no build this turn` | The build gate. The review and merge stages are behind. | None, unless a stage is stuck: then that loop is the problem. Never pause build loops by hand for queue length. |
+| `the review stamp <sha> of #N is not in the history of <branch> — the full do-pr runs` | The branch was rewritten after the review (force push). The stamp is dropped. | None. |
+| `#N is reviewed but has no stamp — the full do-pr runs` | A hand edit, or a stamp write that failed. | None. |
+| `the stamp of #N names <sha>, which is not on <branch>` | The review agent stamped a wrong commit. Counted inconclusive. | None, unless it repeats: read the review log. |
+| `discovery: #N is no longer open with the merge-queue label — removed` | Merged, closed, or the label was taken off (Sven's `merge`). | None. If the label went missing by mistake, add it back: `gh pr edit N --add-label merge-queue`. |
+| `could not add the merge-queue label to #N` | The build loop could not label its PR; discovery will drop the row. | Add the label by hand (command in the warning). |
 | `PR #N is parked — not re-queuing it` | A build loop met its own parked PR. | A person decides; re-queue with the recipe. |
-| `no queued PR can be merged right now` | Every queued PR is stacked, checked out elsewhere, or GitHub is silent. | Look at the warnings above it. |
+| `no queued PR can be merged right now` / `… reviewed right now` | Every candidate PR is stacked, checked out elsewhere, or GitHub is silent. | Look at the warnings above it. |
 | `nothing startable — waiting for N queued PR(s) of this tracker to merge` | Build loop idle by the merged-blocker rule. | None. Normal while the merge loop works. |
 | `issue-loop ledger … pending-branches still lists: …` | Start of a build loop after an issue loop. Those PRs are invisible to the merge loop. | Move them into the queue (cut-over recipe). |
 
@@ -548,15 +597,18 @@ To put a parked PR back once it is resolved — **issue loop:**
 echo <branch> >> issue-loop-logs/pending-branches
 ```
 
-**Merge loop** — move the line back under the queue lock, first six columns only. Write a
-`queued` metrics line too, or `loop-report` counts one PR fewer in the queue:
+**Review or merge loop** — move the line back under the queue lock, first six columns only (it
+reads as `queued`, 0 attempts). The script also writes a `queued` metrics line, or `loop-report`
+counts one PR fewer in the queue, and puts the `merge-queue` label back (discovery drops an
+unlabelled row). Run it inside an AgCore worktree, so `gh` finds the repo:
 
 ```bash
+cd /home/sven/Projects/agcore-wt3
 ~/.claude/skills/loop-manager/scripts/requeue-parked.sh <N>
 ```
 
-The line keeps its first `queued_at`, so it goes back near the front. Parking already deleted its
-`merge-attempts-<pr>` file, so it starts at attempt 1. **Docs loop:** delete its line from
+The line keeps its first `queued_at`, so it goes back near the front. It is `queued`, so it gets a
+new review (which replaces its old stamp), or the full flow if the merge loop takes it first. **Docs loop:** delete its line from
 `~/.local/state/agcore/docs-loop-logs/parked-prs`.
 
 ### No banner at all, log ends mid-run
@@ -578,7 +630,7 @@ git status --short                              # clean (untracked issue-loop-lo
 git fetch -q origin main && git rev-list --left-right --count origin/main...HEAD
 readlink memory                                 # symlink present
 (cd infrastructure/docker && docker compose --env-file ../../.env ps --format '{{.Service}} {{.State}}')
-ps -eo pid,args | grep -E 'loop\.sh' | grep -v grep   # no other loop in this worktree, on this tracker, or (merge) on this machine
+ps -eo pid,args | grep -E 'loop\.sh' | grep -v grep   # no other loop in this worktree, on this tracker, or (review, merge) on this machine
 ```
 
 Base branches that exist (2026-11-27): `chore/wt1-loop-base` … `chore/wt4-loop-base`,
@@ -608,6 +660,11 @@ MAIN_MODEL=opus MAIN_EFFORT=high CYCLE_MINUTES=30 \
   ~/.claude/skills/issue-loop/scripts/build-loop.sh \
   memory/AgCore/planning/issues/<feature-slug>
 
+# review loop — wt4, no argument (one per machine); it never pushes
+cd /home/sven/Projects/agcore-wt4
+PR_MODEL=opus PR_EFFORT=high CYCLE_MINUTES=30 REVIEW_POLL_MINUTES=2 \
+  ~/.claude/skills/issue-loop/scripts/review-loop.sh
+
 # merge loop — wt3, no argument (one per machine)
 cd /home/sven/Projects/agcore-wt3
 PR_MODEL=opus PR_EFFORT=high CYCLE_MINUTES=30 MERGE_POLL_MINUTES=2 \
@@ -632,9 +689,16 @@ cd <worktree>
 CYCLE_MINUTES=30 ADMIN_MODEL=opus MERGE_MODEL=opus ./scripts/admin-loop.sh
 ```
 
-In the merge loop, `CYCLE_MINUTES` is only the wait after a cycle skipped because GitHub was
-unreachable; an empty queue is re-read every `MERGE_POLL_MINUTES` (default 2; a file read, no GitHub call, no tokens). Stop files:
-`touch .issue-loop-stop` (issue, build, merge), `./scripts/stop-loop` (docs), `touch
+In the review and merge loops, `CYCLE_MINUTES` is only the wait after a cycle skipped because GitHub
+was unreachable; with nothing to take they look again every `REVIEW_POLL_MINUTES` /
+`MERGE_POLL_MINUTES` (default 2; one `gh pr list` for discovery, no git, no tokens). In the build
+loop `CYCLE_MINUTES` is also the wait while the gate holds it (`MAX_PIPELINE`, default 4); it
+starts the next build at once after a build (`BUILD_WAIT_MINUTES`, default 0 — do not hand over
+30 any more). **Restarting the review loop** is safe at any time: stop it in its tab (`touch
+.issue-loop-stop` in wt4, or Ctrl-C mid-review — the claim goes back to `queued` and the merge
+loop may take that PR in full), check that wt4 is on `chore/wt4-loop-base` and clean, then hand
+over the review-loop command above. While it is off the merge loop does the full flow on every
+PR. Stop files: `touch .issue-loop-stop` (issue, build, review, merge), `./scripts/stop-loop` (docs), `touch
 .admin-loop-stop` (admin). Each loop finishes the phase it is in, never stops mid-merge.
 
 On the VPS, same shape with `~/projects/git-worktrees/agcore/agcore-wt1-vps` and the skills at
@@ -642,7 +706,7 @@ On the VPS, same shape with `~/projects/git-worktrees/agcore/agcore-wt1-vps` and
 `ls ~/.claude/skills/issue-loop/scripts/` lists the split runners before giving one.
 
 Only Codex agents have a thinking level in docs/admin (`DOCS_EFFORT`, `ADMIN_EFFORT`); Claude
-phases of the issue, build and merge runners take `MAIN_EFFORT` / `PR_EFFORT`
+phases of the issue, build, review and merge runners take `MAIN_EFFORT` / `PR_EFFORT`
 (`low|medium|high|xhigh|max`, default `high`; an explicit empty value = the account's `settings.json`),
 `MAIN_MODEL` / `PR_MODEL` (default `opus`) and `AGENT_COMPACT_WINDOW` (default `400000`). Details:
 `memory/_cheat-sheets/loops.md`.
@@ -694,6 +758,30 @@ Sven does the steps; you prepare each one and give the commands.
 The live tree `~/model-set` must hold the split runners first (the branch merged, and
 `./scripts/setup.sh --skills-only` run so new skill folders get their links). That is Sven's step.
 
+### Cut-over: phase 1 → phase 2, review loop in wt4 (ticket 13)
+
+Sven does the steps; you prepare each one and give the commands. The live tree must hold the
+phase-2 scripts and skills first (model-set branches `feature/phase2-step1` and
+`feature/phase2-step2` merged). Create the `merge-queue` label before that merge: the new
+`do-issue` adds it to every PR at once (each split runner also creates it at start). The exact ordered commands, a check after each and the rollback are in
+`~/Projects/loop-manager-notes/phase2-cutover.md` (with model-set branch `feature/phase2-step3`).
+
+1. **Free wt4:** no session there, on `chore/wt4-loop-base`, clean, fast-forwarded, DB current,
+   Docker up (the restart checks).
+2. **Label every PR in the queue now**, so discovery keeps it:
+   `cut -f2 ~/.local/state/agcore/pr-queue.tsv | xargs -rn1 gh pr edit --add-label merge-queue`
+   (run it in any AgCore worktree). Old six-column rows read as `queued`; no file migration.
+3. **Restart** the build loops and the merge loop on the new scripts, each in its tab during a
+   wait (`touch .issue-loop-stop`, wait for `STOP REQUESTED`), with the commands above — the build
+   loops without `BUILD_WAIT_MINUTES`. Then start the review loop in wt4. Arm the watch with the
+   four PIDs.
+4. **First PR:** watch it go queued → reviewed (wt4) → merged (wt3); paste its metrics lines
+   (`review_end:reviewed`, `merge_start:merge`) in ticket 13's `## Comments`.
+5. **After one week:** `loop-report --since 7d` in ticket 13, compared with the phase-1 numbers in
+   the PRD.
+
+To go back to phase 1, stop the review loop: the merge loop then does the full flow on every PR.
+
 ---
 
 ## When nothing is running, or a tracker finishes
@@ -736,18 +824,24 @@ asks. Use numbers. The facts to draw on:
 * **Why the split:** in the old issue loop the builder waited during the cycle wait and the merge
   (measured 26–27 Nov 2026: build ~1.5 h, wait 10–30 min, merge ~30–50 min, up to ~115 min). That
   is ~35–45 % idle builder time. Now two builders only build and one merge loop only merges.
-* **The queue** is a shared list of PRs, one line each, oldest first. Builders add lines; only the
-  merge loop removes them. A lock and a temp file make sure two writers never lose a line.
-* **Parked** means the merge loop gave up on a PR for now and moved on: a real blocker, a branch
-  mismatch, or 3 runs with no verdict. The PR stays open; a person decides.
+* **The queue** is a shared list of PRs, one line each, oldest first. Builders add lines, and so
+  does discovery for every open PR with the `merge-queue` label. Each line has a state (queued,
+  reviewing, reviewed, merging) and, while a loop works on it, the loop that holds it. A lock and a
+  temp file make sure two writers never lose a line, and two loops never take one PR.
+* **Phase 2 splits one merge in two:** the review loop (wt4) does the review and the fixes — about
+  19 of the 48 minutes a merge took in phase 1 — and the merge loop (wt3) does the CI part. The
+  merge loop never waits: with no reviewed PR it takes the oldest queued one and does it all.
+* **Parked** means the review or merge loop gave up on a PR for now and moved on: a real blocker,
+  a branch mismatch, or 3 runs with no verdict. The PR stays open; a person decides.
 * **The merged-blocker rule** stops a builder from building on a ticket whose code is not on
   `main` yet.
-* **Phases:** phase 1 = 2 builders + 1 merge loop (now). Phase 2 = more merge capacity, only if the
-  numbers show PRs waiting (more than 2 for more than ~20 % of the time).
+* **Phases:** phase 1 = 2 builders + 1 merge loop (from 2026-11-27). Phase 2 = 2 builders + 1 review
+  loop + 1 merge loop (owner decision 2026-11-29; live from the ticket-13 cut-over), because more
+  than 2 PRs waited 22.9 % of the time. The builders skip a turn above 4 PRs in the pipeline.
 * **Costs:** every agent run spends the primary Claude account's quota (Opus); a merge retry costs a
   second full run, which is why the merge phase uses the strongest model. All loops share one
-  GitHub REST quota of 5,000 calls per hour; the merge loop makes no GitHub call while the queue is
-  empty. CI runs hosted unless `CI_RUNNER` names the laptop pool.
+  GitHub REST quota of 5,000 calls per hour; an idle review or merge loop makes one discovery call
+  every 2 minutes (~60 per hour for both). CI runs hosted unless `CI_RUNNER` names the laptop pool.
 
 ---
 
@@ -796,7 +890,7 @@ asks. Use numbers. The facts to draw on:
 
 ## Codex runners
 
-The issue, build and merge loops have Codex twins in `~/.codex/skills/issue-loop/scripts/`. Read
+The issue, build, review and merge loops have Codex twins in `~/.codex/skills/issue-loop/scripts/`. Read
 the installed Codex issue-loop `SKILL.md` and `README.md` for their current operator contract. The
 tracker, git lifecycle, Docker gates, queue, parked file, metrics, locks, retry limits and stop
 files are the same; the agent process and output format differ.
@@ -814,15 +908,16 @@ MAIN_MODEL=gpt-6-astra MAIN_EFFORT=high \
 PR_MODEL=gpt-6-astra PR_EFFORT=high CYCLE_MINUTES=30 \
   ~/.codex/skills/issue-loop/scripts/issue-loop.sh \
   memory/AgCore/planning/issues/<feature-slug>
-# same knobs for ~/.codex/skills/issue-loop/scripts/build-loop.sh <tracker> and merge-loop.sh
+# same knobs for ~/.codex/skills/issue-loop/scripts/build-loop.sh <tracker>, review-loop.sh and merge-loop.sh
 ```
 
 These model values are an example, not a restart override. Each unset model or effort inherits
-the current Codex configuration. `MAIN_*` controls build/triage; `PR_*` controls merge and its
-independent security reviewer. The current Codex login is used; Claude account knobs do not apply.
+the current Codex configuration. `MAIN_*` controls build/triage; `PR_*` controls review and merge and
+their independent security reviewer. The current Codex login is used; Claude account knobs do not apply.
 Verify `codex login status`; never read or copy authentication files.
 
-The phase prompts use literal `$triage`, `$do-issue`, and `$do-pr auto #N`. `$do-pr` waits for a
+The phase prompts use literal `$triage`, `$do-issue`, `$do-pr review #N`,
+`$do-pr merge #N sha=<stamp>` and `$do-pr auto #N`. `$do-pr` waits for a
 separate read-only `$security-review`; a failed, missing or blocked security report does not count
 as a clean review. `$do-issue` leaves the PR in draft after its local gate; `$do-pr` marks it ready
 after fixes. Skipped tests on a draft are expected, but must run and pass after the ready
@@ -837,8 +932,8 @@ exit-status inspection before you name a cause.
 **Database recovery for Codex** is the same ledger procedure (`npm run db:status` /
 `npm run db:migrate` / `npm run db:check`).
 
-One loop per worktree and one per tracker still applies across runtimes, and one merge loop per
-machine: the locks do not care which agent runs. Keep the queue and parked state when switching
+One loop per worktree and one per tracker still applies across runtimes, and one review loop and
+one merge loop per machine: the locks do not care which agent runs. Keep the queue and parked state when switching
 runtimes. On the VPS, verify that the Codex CLI and this Codex skill are installed before giving
 that command.
 
@@ -866,11 +961,16 @@ that command.
   work; a commit then lands on whatever branch happens to be checked out. This happened on
   2026-08-03: a commit intended for a chore branch landed on a live docs PR branch. If you ever
   commit, verify `git branch --show-current` immediately before and after.
-* **The merge loop checks out other worktrees' branches.** A build loop that stops right after a
-  build keeps its PR branch checked out, and git then refuses it in wt3. The PR stays queued, not
-  parked, until that worktree switches back.
-* **Deleting `issue-loop-logs/` makes a loop forget** its ledger (issue loop) and attempt counters
-  (merge loop). Never suggest it; merge or queue those PRs first.
+* **The review and merge loops check out other worktrees' branches.** A loop that stops while it
+  holds a PR branch with a dirty tree keeps it checked out, and git then refuses it in the other
+  worktree. The PR is given back, not parked, until that worktree switches back. (The loops switch
+  back themselves after every run and on exit when the tree is clean.)
+* **The review commits are local only** until the merge loop pushes them. Never reset a PR branch
+  to `origin/<branch>` in any worktree: that throws the review fixes away (the stamp then no longer
+  matches and the merge loop runs the full flow).
+* **Deleting `issue-loop-logs/` makes the issue loop forget** its ledger and attempt counters.
+  Never suggest it; merge or queue those PRs first. The review and merge loops keep their attempts
+  in the queue file.
 * **The pre-push hook runs lint + typecheck on the whole affected scope.** In a worktree without
   `node_modules` every check fails on "tsc not installed" — that is not your diff. `--no-verify` is
   the documented escape for a change no JS gate can evaluate (a shell script, a markdown file), and

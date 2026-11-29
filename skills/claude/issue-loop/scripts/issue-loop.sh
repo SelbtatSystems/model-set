@@ -717,7 +717,7 @@ drain_pending() {
 this PR and ended without merging it and without a sentinel. Read completed review reports, \
 compare both base and head SHAs, and reuse only complete layers with resolved findings. An \
 interrupted or usage-limited review is incomplete. Finish missing or invalidated do-pr gates. \
-Confirm gh pr view and gh pr checks --watch --interval 30; merge only after every gate passes. If you find \
+Confirm gh pr view; wait for CI with ci-waiter; merge only after every gate passes. If you find \
 a real blocker, comment it on the PR and emit <<<MERGE_BLOCKED #${pr} reason>>>. End with exactly \
 one sentinel — a summary without one is a failed run."
       warn "retrying #${pr} (attempt ${attempt}) — checking completed review evidence"
@@ -855,7 +855,8 @@ blocker chain and build the BLOCKING ticket instead (the deepest one that is its
 ready-for-agent), so the chain clears from the bottom up. Build it end-to-end, opening a PR \
 against ${MAIN_BRANCH} when the local gate is green. Any new issue you need to file belongs in \
 that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
-nothing and say so."
+nothing and say so. This loop merges its own PR: do not add the merge-queue label (it would hand \
+the PR to the review and merge loops as well)."
   local rc=$?
   # Every branch this build checked out. The final sweep adopts only these (see BUILT_BRANCHES).
   local visited; visited=$(visited_branches "$reflog_before")

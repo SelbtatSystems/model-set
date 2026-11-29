@@ -1,6 +1,6 @@
 ---
 name: do-pr
-description: Merge a pull request without shipping a regression — risk-tier the change, run bounded independent code and security reviews, then runtime verification, patch every correctness and high/critical security finding, gate on green build + tests + CI, then merge. Runs interactively or in an autonomous merge loop. Use when the user wants to merge a PR, asks whether a PR is safe or ready to merge, or wants a senior-style pre-merge check of the current branch or a GitHub PR by number.
+description: Merge a pull request without shipping a regression — risk-tier the change, run bounded independent code and security reviews, then runtime verification, patch every correctness and high/critical security finding, gate on green build + tests + CI, then merge. Runs interactively, in an autonomous merge loop, or as the two pipeline stages `review` and `merge`. Use when the user wants to merge a PR, asks whether a PR is safe or ready to merge, or wants a senior-style pre-merge check of the current branch or a GitHub PR by number.
 ---
 
 # Do PR
@@ -20,6 +20,7 @@ This skill uses two direct reviewers: `pr-code-reviewer` for correctness, spec a
   - `<<<MERGED #N>>>` — merged.
   - `<<<MERGE_BLOCKED #N reason>>>` — a gate failed; PR left open, reason commented on the PR.
   - `<<<NO_OPEN_PR>>>` — no PR to act on.
+- **Review stage** (`review #N`, the review loop) and **merge stage** (`merge #N sha=<stamped>`, the merge loop) — autonomous, every rule below holds. They split one merge in two; see [Pipeline stages](#pipeline-stages--review-and-merge). The review stage ends with `<<<REVIEWED #N sha=<head> tier=<low|medium|high> findings=<n> fixed=<n>>>>` instead of `<<<MERGED #N>>>`.
 
 ### Autonomous runs: one turn, every layer, one sentinel
 
@@ -155,33 +156,65 @@ A PR that is already ready (a human opened it, or a previous attempt marked it) 
 
 Wait for CI to **complete** — never merge on pending. Require all green, and the branch up to date with base — if behind, **merge base into the branch** (never rebase a pushed PR branch: the force-push it needs is hook-blocked; matters most for migrations and shared files).
 
-**Hand every CI wait to `ci-waiter` (Haiku).** Start it in the foreground with the worktree path, the PR number and the HEAD SHA you pushed, and wait for its answer: `green`, `red` with each failed job's name and log tail, `still-running`, or `not-found` with the PR's merge state (`DIRTY` = a conflict, so GitHub never started CI: merge base, resolve, push, wait again). Each poll you make yourself re-sends your whole context; the waiter's polls cost a small fraction of that. You read its answer, then diagnose, fix, rerun or merge. The commands below are what the waiter runs — use them yourself only if the waiter cannot start.
+**Hand every CI wait to `ci-waiter` (Haiku).** Start it in the foreground with the worktree path, the PR number, the HEAD SHA you pushed and a 40-minute limit, and wait for its answer: `green`, `red` with each failed job's name, runner and log tail, `still-running`, or `not-found` with the PR's merge state (`DIRTY` = a conflict, so GitHub never started CI: merge base, resolve, push, wait again). Each poll you make yourself re-sends your whole context; the waiter's polls cost a small fraction of that. You read its answer, then diagnose, fix, rerun or merge. **Never run your own `gh run watch` or `gh pr checks --watch` loop** — merges of #3184 and #3194 (2026-11-29) did, and paid for every poll with their whole context. The waiter's own file holds the watch commands and the `--interval 30` rule. If `ci-waiter` cannot start, stop and repair the installation (autonomous: `<<<MERGE_BLOCKED #N ci-waiter-missing>>>`).
 
 **Review the final snapshot.** Any fix or base merge after the reviews invalidates affected reports; complete code/security review of the changed paths and required checks on the final revisions before merging.
 
 **Retry the same snapshot cheaply.** Record the PR head and base commits for the run you are waiting on. Inspect failures first. **Check the runner before a rerun.** AgCore sends every rerun attempt (`--failed` or full) to GitHub-hosted runners (`scripts/ci-runner-choice.sh:114`), so a red that only hosted runners produce stays red on any rerun (#3176: three red attempts, ~77 min). Read the failed job's runner — `gh api repos/{owner}/{repo}/actions/runs/<id>/jobs --jq '.jobs[]|select(.conclusion=="failure")|"\(.name) \(.runner_name)"'` (ci-waiter reports it too). If it ran on a hosted runner (`GitHub Actions …`) and the failure is a timing or load limit, do not rerun: a fresh run on the pool does not count as the PR's check either, so treat it as a red check that needs the owner (autonomous: `<<<MERGE_BLOCKED #N ci:hosted-only-red <test>>>>`). Never merge past a red PR check. An unchanged snapshot with a transient failure gets one `gh run rerun <run-id> --failed`: failed jobs and their dependants run again, including every test in those jobs. If it fails again, diagnose it. A fix or a merge from updated base needs a push and fresh applicable checks; retrying an old run cannot test that new code. When you cannot establish the original snapshot, do not carry its successful checks forward. Respect a repository guard's recovery instructions: AgCore's draft-skip guard requires a full rerun to refresh the cached draft state.
 
-**One watch call cannot outlast this repo's CI.** A single Bash call is capped at ~590s; CI here runs 12–14 minutes. So `gh pr checks <#> --watch` (or `gh run watch`) *will* time out on a fresh push, and a timed-out watch is **not a result** — it is a call you have to make again:
-
-```bash
-# repeat this exact call until it returns a terminal state; each one is a fresh Bash call
-gh run watch <run-id> --interval 30 --exit-status 2>&1 | tail -5; echo "RC=$?"
-# or poll cheaply between watches
-gh run view <run-id> --json status,conclusion --jq '{status,conclusion}'
-```
-
-**Always pass `--interval 30`.** Each refresh is a REST call against the 5000/hour core quota that every loop on this machine shares: a default-interval watch spends ~390 calls, one at `--interval 30` ~40. Same for `gh pr checks <#> --watch --interval 30`.
-
-Budget about 40 min of waiting (one `ci-waiter` run, or about four such calls) before treating CI as genuinely stuck. Do **not** replace the wait with a Monitor, a background task, or ending your turn. CI never goes green within that budget → autonomous: `<<<MERGE_BLOCKED #N ci-timeout>>>`.
+A `still-running` answer after the 40-minute limit means CI is stuck. Do **not** replace the wait with a Monitor, a background task, or ending your turn. CI never goes green within that budget → autonomous: `<<<MERGE_BLOCKED #N ci-timeout>>>`.
 
 State the merge decision plainly: requirement met · diff scoped · build + tests + CI green · runtime path exercised · security gate clean · DB/migration risk handled. Any gate above still red → do not merge (autonomous: `<<<MERGE_BLOCKED #N reason>>>`).
 
 **Never delete the branch at merge.** Deleting a branch auto-closes any open PR stacked on it (one based on it), so a `--delete-branch` merge silently kills dependent PRs. Merge **without** `--delete-branch`; prune merged branches separately, and only ever delete a branch that no open PR still uses as its base.
 
 - **Interactive** — merging is hard to reverse; confirm with the user, then `gh pr merge <#> --merge`.
-- **Autonomous** — `gh pr merge <#> --merge`, then emit `<<<MERGED #N>>>`.
+- **Autonomous** — `gh pr merge <#> --merge`, close the tickets (below), then emit `<<<MERGED #N>>>`.
 
-**Done:** `git status --porcelain` empty; merged (interactive: on the user's go-ahead); outcome reported — autonomous runs end with exactly one sentinel.
+**Close the tickets — in every mode, right after the merge.** A ticket is `done` only after its PR merged: `/do-issue` sets `**Triage:** in-review` when it opens the PR, and the loops build a ticket that it blocks only once it reads `done`. So the agent that merges sets `done`. For each ticket file the PR body names (`Ticket: <path>`, relative to the repo root):
+
+1. Flip `**Triage:**` to `done` — from `in-review`, or from a `ready-for-agent` that the build left behind. Any other state (`needs-info`, `ready-for-human`, `wontfix`, already `done`): leave it and name it in your report.
+2. Append a dated line under `## Comments`: `- YYYY-MM-DD — merged in #N (merge commit <sha>).` Get the SHA with `gh pr view <#> --json mergeCommit --jq .mergeCommit.oid`.
+3. Write the ticket file only; do not commit it or run scripts in the tracker (follow the repo's tracker config).
+
+No `Ticket:` line → nothing to close; say so in the report.
+
+**Done:** `git status --porcelain` empty; merged (interactive: on the user's go-ahead); the PR's tickets `done`; outcome reported — autonomous runs end with exactly one sentinel.
+
+## Pipeline stages — `review` and `merge`
+
+The review loop and the merge loop split one merge into two stages, so the merge loop spends its time on CI and not on review. Each worktree has its own Docker stack and database, but all worktrees share one git store: the merge stage sees the review stage's local commits on the PR branch without a push. `auto` stays the full flow above; the merge loop runs it on a queued PR that has no review yet, and `issue-loop.sh` runs it on its own PRs.
+
+Both stages are autonomous: the rules of *Autonomous runs* (one turn, a clean tree, one sentinel), the reviewer budget and the evidence rules all hold.
+
+### `/do-pr review #N`
+
+1. **Check out, merge `main`, scope.** `gh pr checkout <#>`, then `git fetch origin main && git merge --no-edit origin/main`. A conflict → call the Skill tool with "resolving-merge-conflicts". Then layer 1's trace and scope check (out of scope → `<<<MERGE_BLOCKED #N out-of-scope>>>`).
+2. **Risk tier** — as in *Risk tier*, from the diff and `## Merge danger`.
+3. **Review — layers 2 and 3.** Capture `origin/main` and `HEAD`, then start the code reviewer and the security reviewer **at the same time** (two Agent calls in one message) on that pinned diff — in this stage the security pass does not wait for the correctness fixes. After your fixes are committed, have the security reviewer recheck the paths the fixes changed (one continuation). Layer 3's high-risk hand-checks still apply.
+4. **Fix** every correctness finding and every high/critical security finding; record medium/low in `SECURITY-findings.md` as layer 3 says. Commit locally — no push, not even for a high/critical fix (layer 3's push is for `auto`; here the merge stage pushes once).
+5. **Small tests.** Always lint and typecheck every package the PR changes. Then run the test files that cover the files step 1 (the conflict resolution) or step 4 (your fixes) changed, against the Docker stack as layer 5 says. Never the full suite, and no runtime pass: the builder ran the full local check and the PR body says `Local checks green at <sha>`; CI runs every suite again before the merge. A PR body without that line → also run layer 5 for the PR's changed files.
+6. **No push**, no `gh pr ready`, no CI wait, no merge. The commits stay on the local PR branch; the merge stage pushes them. Leave the tree clean; the runner switches back to the base branch.
+7. **Report and stamp.** Save the evidence as usual. Post **one** PR comment for the owner: the tier, each finding with its disposition, the fix commits, and the tests you ran with their results. Then end with the stamp sentinel, on its own line:
+   `<<<REVIEWED #N sha=<head> tier=<low|medium|high> findings=<n> fixed=<n>>>>`
+   `<head>` is `git rev-parse HEAD` after your last commit; `findings` counts every finding of both reviewers (dismissed ones too), `fixed` the ones you patched. A finding that needs the owner (a security fix you cannot make safely, a product call, out of scope) → comment it and end with `<<<MERGE_BLOCKED #N reason>>>`. The PR is not open → `<<<NO_OPEN_PR>>>`.
+
+### `/do-pr merge #N sha=<stamped>`
+
+The stamp says: the code up to `<stamped>` passed review. **Never run the code or security reviewer on code the stamp covers.**
+
+1. **Check out the local branch and check the stamp.** `git fetch origin <branch>`, `git switch <branch>`. The local branch holds the review commits, which GitHub does not have yet: never reset it to `origin/<branch>`. If `origin/<branch>` has commits the local branch lacks, merge them in. Then:
+   - `HEAD` = `<stamped>` → the stamp covers the whole PR.
+   - `<stamped>` is an ancestor of `HEAD` (`git merge-base --is-ancestor`) → review only `<stamped>..HEAD`: review steps 3–5 with `<stamped>` as the reviewers' base.
+   - `<stamped>` is missing or not an ancestor of `HEAD` → the stamp covers nothing: run the full `auto` flow.
+2. **Merge `origin/main`** — it has almost always moved. A conflict → call the Skill tool with "resolving-merge-conflicts", then lint and typecheck the affected packages and run the tests of the conflicted files. Run the security reviewer on the resolution only if the conflicted hunks touch auth, payments or SQL (migrations, queries, RLS).
+3. **Push once, ready, wait.** One `git push` carries the review commits, the main merge and your fixes. Then layer 7's conflict check, `gh pr ready <#>`, and the wait with `ci-waiter` (never your own watch loop).
+4. **Red** — read the failed job's log and runner (`ci-waiter` reports both):
+   - **Caused by the PR** → fix it, run that test locally, push, wait again. No green after 2 fix rounds → `<<<MERGE_BLOCKED #N ci:red-after-2-fixes <test>>>>`.
+   - **Laptop flake** (a pool runner, unrelated to the diff, passes locally) → one `gh run rerun <run-id> --failed`.
+   - **Hosted-only time limit** → `<<<MERGE_BLOCKED #N ci:hosted-only-red <test>>>>`, as layer 7 says.
+   - **`main` is red on the same check** → layer 7's rule: never merge past a red PR check; block with the failing check named.
+5. **Green → merge.** `gh pr merge <#> --merge` (never `--delete-branch`), close the tickets as layer 7 says, then `<<<MERGED #N>>>`.
 
 ## Reporting
 

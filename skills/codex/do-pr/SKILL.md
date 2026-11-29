@@ -1,6 +1,6 @@
 ---
 name: do-pr
-description: Merge a pull request without shipping a regression. Risk-tier the change, run layered review (codex review → $security-review → runtime verify), patch every correctness and high/critical security finding, gate on green build + tests + CI, then merge. Runs interactively or in an autonomous merge loop. Use when the user wants to merge a PR, asks whether a PR is safe or ready to merge, or wants a senior-style pre-merge check of the current branch or a GitHub PR by number.
+description: Merge a pull request without shipping a regression. Risk-tier the change, run layered review (codex review → $security-review → runtime verify), patch every correctness and high/critical security finding, gate on green build + tests + CI, then merge. Runs interactively, in an autonomous merge loop, or as the two pipeline stages `review` and `merge`. Use when the user wants to merge a PR, asks whether a PR is safe or ready to merge, or wants a senior-style pre-merge check of the current branch or a GitHub PR by number.
 ---
 
 # Do PR
@@ -47,13 +47,20 @@ ambiguous. Confirm before the final merge.
 **Autonomous (`auto` argument).** No human is present. Never prompt. Merge only
 when every gate passes. Otherwise leave the PR open and report why.
 
+**Review stage (`review #N`) and merge stage (`merge #N sha=<stamped>`).** The
+review loop and the merge loop split one merge in two. Both are autonomous, and
+every autonomous rule holds. See "Pipeline stages" below.
+
 End an autonomous run with exactly one sentinel, alone on the final line:
 
 ```
 <<<MERGED #N>>>
 <<<MERGE_BLOCKED #N reason>>>
 <<<NO_OPEN_PR>>>
+<<<REVIEWED #N sha=<head> tier=<low|medium|high> findings=<n> fixed=<n>>>>
 ```
+
+`REVIEWED` belongs to the review stage only; it replaces `MERGED` there.
 
 Rules for sentinels:
 1. Write a sentinel only when it is your final verdict.
@@ -327,7 +334,23 @@ demands, with no runtime errors.
    `<<<MERGE_BLOCKED #N reason>>>` and stop.
 7. Merge **without** `--delete-branch`:
    - Interactive → confirm with the user first, then `gh pr merge <#> --merge`.
-   - Autonomous → `gh pr merge <#> --merge`, then emit `<<<MERGED #N>>>`.
+   - Autonomous → `gh pr merge <#> --merge`, close the tickets (item 8), then
+     emit `<<<MERGED #N>>>`.
+8. Close the tickets, in every mode, right after the merge. A ticket is `done`
+   only after its PR merged: `$do-issue` sets `**Triage:** in-review` when it
+   opens the PR, and the loops build a ticket it blocks only once it reads
+   `done`. So the agent that merges sets `done`. For each ticket file the PR
+   body names (`Ticket: <path>`, relative to the repo root):
+   a. Flip `**Triage:**` to `done` — from `in-review`, or from a
+      `ready-for-agent` that the build left behind. Leave any other state
+      (`needs-info`, `ready-for-human`, `wontfix`, already `done`) and name it
+      in your report.
+   b. Append a dated line under `## Comments`:
+      `- YYYY-MM-DD — merged in #N (merge commit <sha>).` Get the SHA with
+      `gh pr view <#> --json mergeCommit --jq .mergeCommit.oid`.
+   c. Write the ticket file only. Do not commit it or run scripts in the
+      tracker; follow the repo's tracker config.
+   No `Ticket:` line → nothing to close; say so in the report.
 
 Deleting the branch auto-closes any PR stacked on it. A `--delete-branch` merge
 silently kills dependent PRs. Prune merged branches separately, and only ever
@@ -344,6 +367,85 @@ This is not housekeeping. An autonomous loop re-syncs its worktree at the
 *start* of the next cycle, so anything left uncommitted stops that loop outright
 with "working tree has uncommitted changes — refusing to touch it". Salvage only
 runs at cycle end, so it cannot rescue a tree that is already dirty at startup.
+
+## Pipeline stages — `review` and `merge`
+
+The review loop and the merge loop split one merge into two stages, so the
+merge loop spends its time on CI and not on review. Each worktree has its own
+Docker stack and database, but all worktrees share one git store: the merge
+stage sees the review stage's local commits on the PR branch without a push.
+`auto` stays the full flow above. The merge loop runs it on a queued PR that has
+no review yet, and `issue-loop.sh` runs it on its own PRs.
+
+### `$do-pr review #N`
+
+1. Run `gh pr checkout <#>`, then `git fetch origin main` and
+   `git merge --no-edit origin/main`. On a conflict, read
+   `skills/resolving-merge-conflicts/SKILL.md` and follow it. Then do Step 2's
+   trace and scope check. Out of scope → `<<<MERGE_BLOCKED #N out-of-scope>>>`.
+2. Set the risk tier as Step 1 says.
+3. Review as Steps 3 and 4 say: `codex review --base origin/main` and the
+   independent `$security-review` session, on the same captured base and HEAD.
+   The High-tier hand-checks still apply.
+4. Fix every correctness finding and every high or critical security finding.
+   Record medium and low findings as Step 4 says. Commit locally — no push,
+   not even for a high or critical fix (Step 4's push is for `auto`; here the
+   merge stage pushes once). Have the security session recheck the paths your
+   fixes changed.
+5. Run small tests only:
+   a. Always: lint and typecheck of every package the PR changes.
+   b. The test files that cover the files item 1 (conflict resolution) or
+      item 4 (your fixes) changed, against the Docker stack as Step 6 says.
+   c. Never the full suite and no runtime pass. The builder ran the full local
+      check and the PR body says `Local checks green at <sha>`; CI runs every
+      suite again before the merge. A PR body without that line → also run
+      Step 6 for the PR's changed files.
+6. Do not push, do not run `gh pr ready`, do not wait on CI, do not merge. The
+   commits stay on the local PR branch; the merge stage pushes them. Leave the
+   tree clean; the runner switches back to the base branch.
+7. Save the evidence as usual. Post **one** PR comment for the owner: the tier,
+   each finding with its disposition, the fix commits, and the tests you ran
+   with their results. Then end with the stamp sentinel, alone on its line:
+   `<<<REVIEWED #N sha=<head> tier=<low|medium|high> findings=<n> fixed=<n>>>>`
+   - `<head>` is `git rev-parse HEAD` after your last commit.
+   - `findings` counts every finding of both reviews, dismissed ones too.
+   - `fixed` counts the ones you patched.
+   A finding that needs the owner (a security fix you cannot make safely, a
+   product call, out of scope) → comment it and end with
+   `<<<MERGE_BLOCKED #N reason>>>`. The PR is not open → `<<<NO_OPEN_PR>>>`.
+
+### `$do-pr merge #N sha=<stamped>`
+
+The stamp says: the code up to `<stamped>` passed review. **Never run the code
+review or the security review on code the stamp covers.**
+
+1. Run `git fetch origin <branch>` and `git switch <branch>`. The local branch
+   holds the review commits, which GitHub does not have yet: never reset it to
+   `origin/<branch>`. If `origin/<branch>` has commits the local branch lacks,
+   merge them in. Then compare:
+   - `HEAD` = `<stamped>` → the stamp covers the whole PR.
+   - `<stamped>` is an ancestor of `HEAD` (`git merge-base --is-ancestor`) →
+     review only `<stamped>..HEAD`: review items 3–5 with `<stamped>` as base.
+   - `<stamped>` is missing or not an ancestor of `HEAD` → the stamp covers
+     nothing: run the full `auto` flow.
+2. Merge `origin/main`; it has almost always moved. On a conflict, follow
+   `skills/resolving-merge-conflicts/SKILL.md`, then lint and typecheck the
+   affected packages and run the tests of the conflicted files. Run the
+   security session on the resolution only if the conflicted hunks touch
+   auth, payments or SQL (migrations, queries, RLS).
+3. Push once: one `git push` carries the review commits, the main merge and
+   your fixes. Then Step 8's conflict check, `gh pr ready <#>`, and the CI wait
+   of Step 8 item 3.
+4. A red check — read the failed job's log and its runner first:
+   - Caused by the PR → fix it, run that test locally, push, wait again. No
+     green after 2 fix rounds → `<<<MERGE_BLOCKED #N ci:red-after-2-fixes <test>>>>`.
+   - A laptop flake (a pool runner, unrelated to the diff, passes locally) →
+     one `gh run rerun <run-id> --failed`.
+   - A hosted-only time limit → `<<<MERGE_BLOCKED #N ci:hosted-only-red <test>>>>`.
+   - `main` is red on the same check → Step 8's rule: never merge past a red
+     PR check; block with the failing check named.
+5. Green → `gh pr merge <#> --merge` (never `--delete-branch`), close the
+   tickets as Step 8 item 8 says, then `<<<MERGED #N>>>`.
 
 ## Reporting
 

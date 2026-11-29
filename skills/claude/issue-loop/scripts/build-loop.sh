@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────
 # build loop (ralph loop over ONE tracker folder, builds only):
-#   each cycle: ff worktree to main → TRIAGE only if nothing is startable →
-#   BUILD the next startable ticket (do-issue) → queue its PR → wait BUILD_WAIT_MINUTES
-# No merge phase: merge-loop.sh merges the queued PRs of every build loop, oldest first.
-# Waits BUILD_WAIT_MINUTES (default CYCLE_MINUTES; 0 = none) after each build, and
-# CYCLE_MINUTES when nothing is startable. A blocker counts as done only once
-# its PR has merged (the merged-blocker rule), so the loop never builds on unmerged code.
+#   each cycle: skip the turn if more than MAX_PIPELINE PRs are in the pipeline →
+#   ff worktree to main → TRIAGE only if nothing is startable → BUILD the next startable
+#   ticket (do-issue) → label and queue its PR → back to the base branch → next cycle at once
+# No review or merge phase: review-loop.sh and merge-loop.sh take the queued PRs of every
+# build loop, oldest first. Waits BUILD_WAIT_MINUTES (default 0) after each build, and
+# CYCLE_MINUTES when nothing is startable or the pipeline is full. A blocker counts as done
+# only once its PR has merged (in-review is not done; the merged-blocker rule covers a PR
+# whose ticket says done too early), so the loop never builds on unmerged code.
 # stops on: folder finished (nothing startable, nothing to triage, no PR of this tracker
 #           queued), an unexpected state, touch .issue-loop-stop, Ctrl-C.
 # usage: ~/.claude/skills/issue-loop/scripts/build-loop.sh <tracker-folder>
@@ -37,10 +39,14 @@ cd "$REPO_ROOT" || exit 1
 PRETTY_SCRIPT="$SCRIPT_DIR/pretty-stream.py"
 # shellcheck source=loop-common.sh
 . "$SCRIPT_DIR/loop-common.sh"
-# Wait after each successful build, so one merge loop keeps up with two builders
-# (Sven, 2026-11-28). 0 = start the next build at once.
-BUILD_WAIT_MINUTES="${BUILD_WAIT_MINUTES:-$CYCLE_MINUTES}"
+# Wait after each successful build. Phase 2 (2026-11-29): 0 — the pipeline gate below holds
+# the builders back instead of a fixed wait.
+BUILD_WAIT_MINUTES="${BUILD_WAIT_MINUTES:-0}"
 case "$BUILD_WAIT_MINUTES" in ""|*[!0-9]*) echo "BUILD_WAIT_MINUTES must be a whole number of minutes" >&2; exit 1 ;; esac
+# The gate: skip a turn while more than this many PRs are queued, reviewing, reviewed or
+# merging (parked PRs do not count). Every build loop on the machine reads the same queue.
+MAX_PIPELINE="${MAX_PIPELINE:-4}"
+case "$MAX_PIPELINE" in ""|*[!0-9]*) echo "MAX_PIPELINE must be a whole number of PRs" >&2; exit 1 ;; esac
 # shellcheck source=loop-agent.sh
 . "$SCRIPT_DIR/loop-agent.sh"
 
@@ -81,7 +87,8 @@ ticket_roles() {
   done
 }
 
-# The merged-blocker rule. do-issue marks a ticket done when it OPENS the PR, so "done" alone
+# An in-review blocker is simply not done (is_done reads done|wontfix only): its dependent waits.
+# The merged-blocker rule. Phase-1 do-issue marks a ticket done when it OPENS the PR, so "done" alone
 # would let this loop build on code that is not on main yet. A done blocker still counts as
 # NOT done while a PR for it sits in the queue or in pr-parked.tsv, unless GitHub says that
 # PR is MERGED (merged by hand, or the merge loop has not removed the line yet).
@@ -186,6 +193,7 @@ preflight() {
   agent_preflight || return 1
   gh auth status >/dev/null 2>&1 || { err "gh not authenticated (run: gh auth login)"; return 1; }
   state_init || { err "cannot create the shared state dir: $LOOP_STATE_DIR"; return 1; }
+  queue_label_ensure || { err "cannot find or create the GitHub label ${MERGE_QUEUE_LABEL}"; return 1; }
   ok "Pre-flight passed."
 }
 
@@ -231,16 +239,45 @@ open_pr_for_branch() {  # prints the PR number or nothing; non-zero = GitHub did
 
 # returns 0 = newly queued, 3 = already queued, 4 = parked. A failed write stops the loop:
 # a PR nobody queued is a PR nobody merges.
+# The label goes on first. do-issue adds it too; the runner makes sure, because discovery
+# (review and merge loops) drops every unclaimed row whose PR does not carry it. The row is
+# appended at once, so the pipeline gate counts the PR before any discovery runs.
+# A label that cannot be added now (GitHub did not answer) goes to LABEL_PENDING; every
+# cycle tries it again and queues the PR once more (retry_labels), so discovery cannot drop
+# the PR for good.
+LABEL_PENDING="$LOG_DIR/label-pending"   # pr  branch  ticket(s) — this worktree's loop only
 enqueue_pr() {  # enqueue_pr <pr> <branch> <tickets>
   local pr="$1" branch="$2" tickets="${3:--}" qrc
+  if ! queue_label_pr "$pr"; then
+    err "could not add the ${MERGE_QUEUE_LABEL} label to #${pr} — trying again every cycle (discovery drops an unlabelled row)"
+    grep -q "^${pr}	" "$LABEL_PENDING" 2>/dev/null \
+      || printf '%s\t%s\t%s\n' "$pr" "$branch" "$tickets" >> "$LABEL_PENDING"
+  fi
   queue_append "$pr" "$branch" "$TRACKER_KEY" "$tickets" "$REPO_ROOT"; qrc=$?
   case "$qrc" in
-    0) ok "queued PR #${pr} (${branch}, ticket ${tickets}) for the merge loop"; metric queued "#${pr}" ;;
+    0) ok "queued PR #${pr} (${branch}, ticket ${tickets}) for the review and merge loops"; metric queued "#${pr}" ;;
     3) log "PR #${pr} is already in the merge queue" ;;
+    6) log "PR #${pr} was already queued by discovery — recorded its tracker and ticket(s)"
+       metric tracked "#${pr}"; qrc=3 ;;
     4) warn "PR #${pr} is parked — not re-queuing it; a person decides (see $PR_PARKED)" ;;
     *) stop_loop "PR QUEUE WRITE FAILED — PR #${pr} (${branch}) is NOT queued; fix $PR_QUEUE, add it, restart" 1 ;;
   esac
   return "$qrc"
+}
+# The labels that failed before. A PR that is no longer open leaves the list; an open one goes
+# through enqueue_pr again: label, then the row (discovery may have dropped it meanwhile).
+retry_labels() {
+  [ -s "$LABEL_PENDING" ] || return 0
+  local pending pr branch tickets state
+  pending=$(cat "$LABEL_PENDING"); : > "$LABEL_PENDING"
+  while IFS=$'\t' read -r pr branch tickets; do
+    [ -n "$pr" ] || continue
+    if ! state=$(gh_retry pr view "$pr" --json state --jq .state); then
+      printf '%s\t%s\t%s\n' "$pr" "$branch" "$tickets" >> "$LABEL_PENDING"; continue
+    fi
+    [ "$state" = "OPEN" ] || { log "#${pr} is ${state} — its label is no longer needed"; continue; }
+    enqueue_pr "$pr" "$branch" "$tickets"   # a label that fails again goes back on the list
+  done <<< "$pending"
 }
 
 # ---- triage phase (as issue-loop.sh) ------------------------------------------
@@ -300,18 +337,22 @@ rescue_unpushed_work() {  # rescue_unpushed_work <branch>
   return 0
 }
 
-# Tickets the build moved out of ready-for-agent, comma-separated; the ones it marked done
-# win over any it moved elsewhere. Empty when the build changed no Triage line.
+# Tickets the build moved out of ready-for-agent, comma-separated. The ones it set in-review
+# (do-issue opened their PR) win, then the ones it marked done (phase-1 do-issue), then any it
+# moved elsewhere. Empty when the build changed no Triage line.
 changed_tickets() {  # changed_tickets <ticket_roles snapshot from before the build>
-  local before="$1" name role old done_list="" other=""
+  local before="$1" name role old review_list="" done_list="" other=""
   while IFS=$'\t' read -r name role; do
     [ -n "$name" ] || continue
     old=$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' <<< "$before")
     [ "$old" = "ready-for-agent" ] && [ "$role" != "ready-for-agent" ] || continue
-    if [ "$role" = "done" ]; then done_list+="${done_list:+,}${name}"
-    else other+="${other:+,}${name}"; fi
+    case "$role" in
+      in-review) review_list+="${review_list:+,}${name}" ;;
+      done)      done_list+="${done_list:+,}${name}" ;;
+      *)         other+="${other:+,}${name}" ;;
+    esac
   done <<< "$(ticket_roles)"
-  printf '%s' "${done_list:-$other}"
+  printf '%s' "${review_list:-${done_list:-$other}}"
 }
 
 # ---- build phase --------------------------------------------------------------
@@ -452,8 +493,8 @@ net_fails=0
 BUILT_BRANCHES=""
 banner "BUILD LOOP STARTING — ${TRACKER_DIR}"
 log "worktree: ${B}$(pwd)${R}"   # printed loudly: starting in the wrong worktree is easy to miss
-log "idle wait=${CYCLE_MINUTES}m  wait after a build=${BUILD_WAIT_MINUTES}m  base=${BASE_BRANCH}  main=${MAIN_BRANCH}"
-log "queue: ${PR_QUEUE}  (merge-loop.sh merges it; this loop never calls do-pr)"
+log "idle wait=${CYCLE_MINUTES}m  wait after a build=${BUILD_WAIT_MINUTES}m  gate: more than ${MAX_PIPELINE} PRs in the pipeline  base=${BASE_BRANCH}  main=${MAIN_BRANCH}"
+log "queue: ${PR_QUEUE}  (review-loop.sh and merge-loop.sh take it; this loop never calls do-pr)"
 agent_banner_lines
 log "stop gracefully: ${B}touch ${STOP_FILE}${R}"
 # issue-loop.sh's private ledger is invisible to the merge loop. Say so loudly at the switch.
@@ -466,6 +507,17 @@ while :; do
   check_stop
   cycle=$((cycle+1))
   banner "CYCLE $cycle  —  $(ts)"
+  retry_labels
+  # The gate: a full pipeline means the review and merge stages are behind. Building more
+  # only makes the queue longer and the conflicts with main more likely.
+  n_pipeline=$(queue_pipeline_count)
+  if [ "$n_pipeline" -gt "$MAX_PIPELINE" ]; then
+    idle_begin
+    log "skip: ${n_pipeline} PRs in the pipeline (more than ${MAX_PIPELINE}) — no build this turn"
+    banner "CYCLE $cycle DONE — waiting ${CYCLE_MINUTES}m"
+    countdown $((CYCLE_MINUTES*60)) "until cycle $((cycle+1))"
+    continue
+  fi
   agent_cycle_housekeeping
 
   prep_worktree; prc=$?
@@ -499,18 +551,20 @@ while :; do
     idle_finish
     log "${n_startable} ticket(s) startable (incl. any follow-ups filed by QA)"
     run_build; brc=$?
+    # Leave the PR branch at once: git refuses to check out a branch that another worktree
+    # holds, so the review and merge loops could not take this PR while this worktree has it.
+    if [ "$(git symbolic-ref --short -q HEAD)" != "$BASE_BRANCH" ]; then
+      if tree_is_clean; then
+        git switch -q "$BASE_BRANCH" 2>>"$LOG_DIR/git.log" \
+          || warn "could not switch back to $BASE_BRANCH — the review and merge loops skip this PR until the next cycle"
+      else
+        warn "uncommitted changes after the build — staying on $(git branch --show-current); the review and merge loops skip this PR until the next cycle"
+      fi
+    fi
     case "$brc" in
       0) fails=0
          check_stop
          if [ "$BUILD_WAIT_MINUTES" -gt 0 ]; then
-           # Leave the PR branch before the wait: git refuses to check out a branch that
-           # another worktree holds, so the merge loop could not take this PR until the wait ends.
-           if tree_is_clean; then
-             git switch -q "$BASE_BRANCH" 2>>"$LOG_DIR/git.log" \
-               || warn "could not switch back to $BASE_BRANCH — the merge loop may skip this PR until the next cycle"
-           else
-             warn "uncommitted changes after the build — staying on $(git branch --show-current); the merge loop skips this PR until the next cycle"
-           fi
            banner "CYCLE $cycle DONE — waiting ${BUILD_WAIT_MINUTES}m so the merge loop keeps up"
            countdown $((BUILD_WAIT_MINUTES*60)) "until cycle $((cycle+1))"
          else

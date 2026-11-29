@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # ──────────────────────────────────────────────────────────────
-# Codex side of build-loop.sh / merge-loop.sh (sourced, never run).
+# Codex side of build-loop.sh / review-loop.sh / merge-loop.sh (sourced, never run).
 # Everything that differs from the Claude twin lives here: how a phase is launched,
 # where its final answer is, the skill-call literals and the prompt texts. The prompts
 # are the ones issue-loop.sh sends, word for word; the build prompt only gains one line
@@ -97,5 +97,27 @@ revisions; complete missing or invalidated do-pr gates. Confirm gh pr view and g
 --interval 30; merge only when every do-pr gate passes and emit the sentinel. If you find \
 a real blocker, comment it on the PR and emit <<<MERGE_BLOCKED #${pr} reason>>>. End with exactly \
 one sentinel — a summary without one is a failed run."
+}
+# Merge stage: the review loop's stamp covers the code up to <sha>; do-pr reviews only what came after.
+merge_stage_prompt() {  # merge_stage_prompt <pr> <stamped-sha> <attempt>
+  local pr="$1" sha="$2" attempt="$3"
+  if [ "$attempt" -le 1 ]; then printf '%s' "\$do-pr merge #${pr} sha=${sha}"; return; fi
+  printf '%s' "\$do-pr merge #${pr} sha=${sha} — RETRY (attempt ${attempt}). A previous run ended \
+without merging this PR and without a sentinel. Check the local branch against the stamp and \
+origin, and reuse only complete checks for the current head. Confirm gh pr view and gh pr checks \
+--watch --interval 30; merge only when every do-pr gate passes and emit the sentinel. If you find \
+a real blocker, comment it on the PR and emit <<<MERGE_BLOCKED #${pr} reason>>>. End with exactly \
+one sentinel — a summary without one is a failed run."
+}
+
+# Review stage (review-loop.sh): review, fix, small tests, commit locally, never push.
+review_prompt() {  # review_prompt <pr> <attempt>
+  local pr="$1" attempt="$2"
+  if [ "$attempt" -le 1 ]; then printf '%s' "\$do-pr review #${pr}"; return; fi
+  printf '%s' "\$do-pr review #${pr} — RETRY (attempt ${attempt}). A previous run ended without a \
+sentinel. Read the existing review evidence and compare both base and head SHAs. Reuse only \
+complete checks with resolved findings for these revisions. Never push. End with exactly one \
+sentinel: the REVIEWED stamp, or <<<MERGE_BLOCKED #${pr} reason>>> for a finding that needs the \
+owner — a summary without one is a failed run."
 }
 RETRY_WARN="checking prior review evidence"

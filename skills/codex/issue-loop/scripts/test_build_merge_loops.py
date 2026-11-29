@@ -70,8 +70,16 @@ if name == "gh":
         save()
         sys.exit(0)
     if args[:2] == ["pr", "edit"]:
+        if state.get("label_fail", 0) > 0:      # GitHub does not answer this many label calls
+            state["label_fail"] -= 1
+            save()
+            sys.exit(1)
         target = next(p for p in state["prs"] if p["number"] == int(args[2]))
-        target.setdefault("labels", []).append(args[args.index("--add-label") + 1])
+        labels = target.setdefault("labels", [])
+        if "--add-label" in args and args[args.index("--add-label") + 1] not in labels:
+            labels.append(args[args.index("--add-label") + 1])
+        if "--remove-label" in args:
+            labels.remove(args[args.index("--remove-label") + 1])
         save()
         sys.exit(0)
     if args[:2] == ["pr", "list"]:
@@ -157,7 +165,7 @@ if phase == "build":
             git("commit", "-q", "-m", "Build " + pick.stem)
             git("push", "-q", "-f", "origin", branch)
             state["prs"].append(dict(number=state["next_pr"], branch=branch, base="main",
-                                     state="OPEN", headRefOid=git("rev-parse", "HEAD")))
+                                     state="OPEN", headRefOid=git("rev-parse", "HEAD"), ticket=str(pick)))
             state["next_pr"] += 1
 elif phase == "triage":
     for t in (pathlib.Path(os.getcwd()) / "tracker" / "issues").glob("*.md"):
@@ -197,6 +205,9 @@ elif phase == "merge":
     if outcome == "merge":
         target["state"] = "MERGED"
         final = "Finished."              # GitHub state must win even without a sentinel
+        if target.get("ticket"):         # do-pr: the merging agent sets the ticket done
+            t = pathlib.Path(target["ticket"])
+            t.write_text(t.read_text().replace("**Triage:** in-review", "**Triage:** done"))
     elif outcome == "close":
         target["state"] = "CLOSED"
     elif outcome == "blocked":
@@ -677,6 +688,43 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual([(r[1], r[4]) for r in self.rows("pr-queue.tsv")], [("10", "03-gamma.md")])
         self.assertIn("waiting for 1 queued PR(s) of this tracker to merge", self.output)
 
+    def test_a_label_that_could_not_be_added_is_added_next_cycle(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.state["label_fail"] = 2       # both gh attempts of the first label call fail
+        # stop_after=2: gh_retry's pause between the two attempts is a sleep call too
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=2), 0, self.output)
+        self.assertIn("could not add the merge-queue label to #10 — trying again every cycle", self.output)
+        self.assertEqual(next(p for p in self.mock_state()["prs"] if p["number"] == 10).get("labels"), ["merge-queue"], self.output)
+        self.assertEqual(self.gh.count(["pr", "edit", "10", "--add-label", "merge-queue"]), 3, self.gh)
+        self.assertEqual((self.wt1 / "issue-loop-logs" / "label-pending").read_text(), "")
+        self.assertEqual([(r[1], r[3]) for r in self.rows("pr-queue.tsv")], [("10", "tracker")])
+        self.assertEqual([r[3] for r in self.metrics()].count("queued"), 1)
+
+    def test_a_pr_merged_before_its_label_retry_leaves_the_list(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.ticket("02-beta.md", "ready-for-agent", blocked_by=("01-alpha.md",))
+        self.state["label_fail"] = 2         # both gh attempts of the build's label call fail
+        self.state["merge_on_wait"] = [10]   # #10 merges on GitHub before the next cycle
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=2), 0, self.output)
+        self.assertIn("#10 is MERGED — its label is no longer needed", self.output)
+        self.assertEqual(self.gh.count(["pr", "edit", "10", "--add-label", "merge-queue"]), 2, self.gh)
+        self.assertEqual((self.wt1 / "issue-loop-logs" / "label-pending").read_text(), "")
+        self.assertEqual([c["phase"] for c in self.agents], ["build", "build"], self.output)
+
+    def test_a_pr_discovery_queued_first_gets_its_tracker_and_a_tracked_metric(self):
+        # do-issue labels its PR before its run ends, so discovery may queue it first
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.queue(("2026-11-29T10:00:00Z", 10, "feature/01-alpha", "-", "-", "-", "queued", "-", "-", "0"))
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
+        self.assertIn("PR #10 was already queued by discovery — recorded its tracker", self.output)
+        self.assertEqual(self.rows("pr-queue.tsv"),
+                         [["2026-11-29T10:00:00Z", "10", "feature/01-alpha", "tracker", "01-alpha.md", str(self.wt1),
+                           "queued", "-", "-", "0"]])
+        events = [(r[1], r[3], r[4]) for r in self.metrics()]
+        self.assertIn(("build:tracker", "tracked", "#10"), events)
+        self.assertNotIn(("build:tracker", "queued", "#10"), events)   # the queue length counts it once
+        self.assertIn("waiting for 1 queued PR(s) of this tracker to merge", self.output)
+
     def test_metrics_lines_for_build_queue_and_idle(self):
         self.ticket("01-alpha.md", "ready-for-agent")
         self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="0"), 0, self.output)
@@ -778,7 +826,7 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
                    ("2026-11-27T10:05:00Z", 12, "feature/pr-12", "trackers/a", "02-a.md", self.wt1))
         self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
         self.assertEqual(self.merges(), [12])
-        self.assertIn("#11 is no longer open with the merge-queue label — removed", self.output)
+        self.assertIn("#11 is no longer open with the merge-queue label (closed) — removed", self.output)
         self.assertEqual(self.rows("pr-queue.tsv"), [])
         self.assertEqual(self.rows("pr-parked.tsv"), [])
 
@@ -791,6 +839,7 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual(self.agents, [])
         self.assertIn("discovery: could not list the merge-queue PRs", self.output)
         self.assertIn("#11 is already merged", self.output)
+        self.assertIn("#11 was merged outside the loops — check that ticket(s) 01-a.md read **Triage:** done", self.output)
         self.assertEqual(self.rows("pr-queue.tsv"), [])
 
     def test_branch_mismatch_and_stacked_pr_are_never_run(self):
@@ -1167,6 +1216,55 @@ class ReviewLoopTests(LoopHarness, unittest.TestCase):
         self.assertRegex(report, r"review time \(reviewed runs\)\s+1 ")
 
 
+    def test_one_pr_end_to_end_build_review_merge(self):
+        """build loop (wt1) → label + queue → review loop (wt4) → stamp → merge loop (wt3) → merged, ticket done."""
+        self.ticket("01-a.md", "ready-for-agent")
+        self.state["build_role"] = "in-review"        # do-issue sets in-review when it opens the PR
+        self.state["review"] = {"10": ["fix"]}
+
+        def events():
+            return [(r[1], r[3], r[4]) for r in self.metrics() if not r[3].startswith("idle_")]
+
+        # 1. build: a PR with the label, one queued row, the ticket in review, no stamp
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
+        self.assertEqual(next(p for p in self.mock_state()["prs"] if p["number"] == 10)["labels"], ["merge-queue"])
+        self.assertEqual(self.role("01-a.md"), "in-review")
+        self.assertEqual(self.states(), {10: ["queued", "-", "-", "0"]})
+        self.assertEqual(self.rows("pr-queue.tsv")[0][2:6], ["feature/01-a", "tracker", "01-a.md", str(self.wt1)])
+        self.assertEqual(self.rows("pr-stamps.tsv"), [])
+        self.assertIn("waiting for 1 queued PR(s) of this tracker to merge", self.output)
+        self.assertEqual(self.git(self.wt1, "branch", "--show-current"), "chore/wt1-base")
+        self.assertEqual(events(), [("build:tracker", "build_start", "-"), ("build:tracker", "queued", "#10"),
+                                    ("build:tracker", "build_end:ok", "01-a.md")])
+
+        # 2. review: discovery keeps the row (the PR has the label), the stamp names the local fix
+        (self.top / "calls.jsonl").unlink()
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        self.assertEqual(self.reviews(), [10], self.output)
+        fix = self.git(self.wt4, "rev-parse", "feature/01-a")
+        self.assertEqual(self.states(), {10: ["reviewed", "-", "-", "0"]})
+        self.assertEqual([r[:5] for r in self.rows("pr-stamps.tsv")], [["10", fix, "medium", "2", "1"]])
+        self.assertEqual(self.role("01-a.md"), "in-review")
+        self.assertEqual(self.git(self.wt4, "branch", "--show-current"), "chore/wt4-base")
+        self.assertEqual(events()[3:], [("review", "review_start", "#10"), ("review", "review_end:reviewed", "#10")])
+
+        # 3. merge: the merge stage with the stamp, then row and stamp gone and the ticket done
+        (self.top / "calls.jsonl").unlink()
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        self.assertEqual([c["prompt"] for c in self.agents], [self.sigil + "do-pr merge #10 sha=" + fix])
+        self.assertEqual(self.rows("pr-queue.tsv"), [])
+        self.assertEqual(self.rows("pr-stamps.tsv"), [])
+        self.assertEqual(self.role("01-a.md"), "done")
+        self.assertEqual(self.git(self.wt3, "branch", "--show-current"), "chore/wt3-base")
+        self.assertEqual(events()[5:], [("merge", "merge_start:merge", "#10"), ("merge", "merge_end:merged", "#10"),
+                                        ("merge", "dequeued:merged", "#10")])
+
+        report = subprocess.run(["python3", str(self.scripts / "loop-report"), "--since", "1d"],
+                                env=self.env, text=True, capture_output=True, timeout=30).stdout
+        self.assertRegex(report, r"\d{4}-\d\d-\d\d  tracker\s+1\s+1\n")
+        self.assertIn("merges with a review stamp: 1 of 1 (100 %)", report)
+        self.assertIn("now queued: 0", report)
+
 # ---------------------------------------------------------------------------
 class QueueFileTests(LoopHarness, unittest.TestCase):
     def shell(self, script, root="/wt"):
@@ -1284,7 +1382,7 @@ class QueueFileTests(LoopHarness, unittest.TestCase):
         self.pr(37, "feature/label-taken-off", push=False)
         self.pr(38, "feature/held", state="MERGED", push=False)
         live = os.getpid()
-        self.queue(("2026-11-28T01:00:00Z", 35, "feature/merged", "t", "-", "/wt"),
+        self.queue(("2026-11-28T01:00:00Z", 35, "feature/merged", "t", "01-a.md", "/wt"),
                    ("2026-11-28T01:00:00Z", 36, "feature/closed", "t", "-", "/wt", "reviewed", "-", "-", "0"),
                    ("2026-11-28T01:00:00Z", 37, "feature/label-taken-off", "t", "-", "/wt"),
                    ("2026-11-28T01:00:00Z", 38, "feature/held", "t", "-", "/wt", "merging", f"{live}@/wt3", "reviewed", "0"))
@@ -1301,8 +1399,11 @@ class QueueFileTests(LoopHarness, unittest.TestCase):
         self.assertIn("queued #31 (feature/labelled)", out)
         self.assertEqual(self.ok("awk -F'\\t' '$2 == 31' \"$PR_QUEUE\" | cut -f3-10"),
                          "feature/labelled\t-\t-\t-\tqueued\t-\t-\t0\n")
+        # GitHub names why each row left: merged by hand, closed, or open without the label
         events = sorted((r[3], r[4]) for r in self.metrics())
-        self.assertEqual(events, [("dequeued:gone", "#35"), ("dequeued:gone", "#36"), ("dequeued:gone", "#37"), ("queued", "#31")])
+        self.assertEqual(events, [("dequeued:closed", "#36"), ("dequeued:gone", "#37"), ("dequeued:merged", "#35"), ("queued", "#31")])
+        self.assertIn("#35 was merged outside the loops — check that ticket(s) 01-a.md read **Triage:** done", out)
+        self.assertNotIn("#36 was merged", out)
         # one gh call per discovery, and a second run changes nothing
         self.load_calls()
         self.assertEqual(len([a for a in self.gh if a[:2] == ["pr", "list"]]), 1)
@@ -1325,8 +1426,11 @@ class QueueFileTests(LoopHarness, unittest.TestCase):
         self.ok('queue_append 42 feature/parked t - /wt; queue_park 42 "blocked: z"; queue_discover')
         self.assertEqual(self.states(), {41: "queued"})
         out = self.ok('queue_append 41 feature/built tracker 01-a.md /wt1; echo "rc=$?"')
-        self.assertIn("rc=3", out)
+        self.assertIn("rc=6", out)     # adopted: the build loop writes its `tracked` metric
         self.assertEqual(self.rows("pr-queue.tsv")[0][2:7], ["feature/built", "tracker", "01-a.md", "/wt1", "queued"])
+        out = self.ok('queue_append 41 feature/built other 02-b.md /wt2; echo "rc=$?"')
+        self.assertIn("rc=3", out)     # a row with a tracker is never taken over
+        self.assertEqual(self.rows("pr-queue.tsv")[0][3:6], ["tracker", "01-a.md", "/wt1"])
 
     def test_skip_prefixes_match_the_docs_loop_lane(self):
         for host in HOSTS.values():
@@ -1404,6 +1508,10 @@ class AgentResultTests(LoopHarness, unittest.TestCase):
                      "<<<MERGE_BLOCKED #12 security:finding>>>\n",
                      ""):
             self.assertEqual(self.reviewed(12, text).returncode, 1, text)
+
+    def test_reviewed_tier_is_read_in_any_case(self):
+        result = self.reviewed(12, "<<<REVIEWED #12 sha=0123abc tier=High findings=1 fixed=1>>>\n")
+        self.assertEqual(result.stdout, "0123abc\thigh\t1\t1\n")
 
     def test_last_reviewed_sentinel_wins(self):
         text = ("<<<REVIEWED #12 sha=aaaaaaa tier=low findings=0 fixed=0>>>\n"
@@ -1490,6 +1598,24 @@ class LoopReportTests(LoopHarness, unittest.TestCase):
         self.assertIn("merge time (merged runs)        3   40.0 m   45.0 m", out)
         self.assertIn("merges with a review stamp: 1 of 3 (33 %)", out)
         self.assertIn("review", out.split("Idle time per loop")[1])
+
+    def test_report_names_the_tracker_of_a_pr_discovery_queued_first(self):
+        rows = [
+            ("2026-11-29T01:00:00Z", "review", "/wt4", "queued", "#31", "-"),
+            ("2026-11-29T01:05:00Z", "build:trackers/a", "/wt1", "tracked", "#31", "-"),
+            ("2026-11-29T01:06:00Z", "merge", "/wt3", "queued", "#32", "-"),
+            ("2026-11-29T01:07:00Z", "build:-", "/x", "queued", "#32", "-"),     # requeue of a discovered row
+            ("2026-11-29T02:00:00Z", "merge", "/wt3", "dequeued:merged", "#31", "3600"),
+            ("2026-11-29T02:10:00Z", "merge", "/wt3", "dequeued:merged", "#32", "3840"),
+        ]
+        metrics = self.top / "metrics.tsv"
+        metrics.write_text("".join("\t".join(r) + "\n" for r in rows))
+        out = subprocess.run(["python3", str(self.scripts / "loop-report"), "--since", "1d",
+                              "--file", str(metrics), "--now", "2026-11-29T12:00:00Z"],
+                             text=True, capture_output=True, timeout=30).stdout
+        self.assertRegex(out, r"2026-11-29  trackers/a\s+0\s+1\n")
+        self.assertRegex(out, r"2026-11-29  \?\s+0\s+1\n")
+        self.assertNotRegex(out, r"2026-11-29  -\s")
 
     def test_report_on_missing_file_says_so(self):
         result = subprocess.run(["python3", str(self.scripts / "loop-report"), "--file", str(self.top / "none.tsv")],

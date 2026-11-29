@@ -242,18 +242,42 @@ open_pr_for_branch() {  # prints the PR number or nothing; non-zero = GitHub did
 # The label goes on first. do-issue adds it too; the runner makes sure, because discovery
 # (review and merge loops) drops every unclaimed row whose PR does not carry it. The row is
 # appended at once, so the pipeline gate counts the PR before any discovery runs.
+# A label that cannot be added now (GitHub did not answer) goes to LABEL_PENDING; every
+# cycle tries it again and queues the PR once more (retry_labels), so discovery cannot drop
+# the PR for good.
+LABEL_PENDING="$LOG_DIR/label-pending"   # pr  branch  ticket(s) — this worktree's loop only
 enqueue_pr() {  # enqueue_pr <pr> <branch> <tickets>
   local pr="$1" branch="$2" tickets="${3:--}" qrc
-  queue_label_pr "$pr" \
-    || err "could not add the ${MERGE_QUEUE_LABEL} label to #${pr} — discovery will drop it; add it by hand: gh pr edit ${pr} --add-label ${MERGE_QUEUE_LABEL}"
+  if ! queue_label_pr "$pr"; then
+    err "could not add the ${MERGE_QUEUE_LABEL} label to #${pr} — trying again every cycle (discovery drops an unlabelled row)"
+    grep -q "^${pr}	" "$LABEL_PENDING" 2>/dev/null \
+      || printf '%s\t%s\t%s\n' "$pr" "$branch" "$tickets" >> "$LABEL_PENDING"
+  fi
   queue_append "$pr" "$branch" "$TRACKER_KEY" "$tickets" "$REPO_ROOT"; qrc=$?
   case "$qrc" in
     0) ok "queued PR #${pr} (${branch}, ticket ${tickets}) for the review and merge loops"; metric queued "#${pr}" ;;
     3) log "PR #${pr} is already in the merge queue" ;;
+    6) log "PR #${pr} was already queued by discovery — recorded its tracker and ticket(s)"
+       metric tracked "#${pr}"; qrc=3 ;;
     4) warn "PR #${pr} is parked — not re-queuing it; a person decides (see $PR_PARKED)" ;;
     *) stop_loop "PR QUEUE WRITE FAILED — PR #${pr} (${branch}) is NOT queued; fix $PR_QUEUE, add it, restart" 1 ;;
   esac
   return "$qrc"
+}
+# The labels that failed before. A PR that is no longer open leaves the list; an open one goes
+# through enqueue_pr again: label, then the row (discovery may have dropped it meanwhile).
+retry_labels() {
+  [ -s "$LABEL_PENDING" ] || return 0
+  local pending pr branch tickets state
+  pending=$(cat "$LABEL_PENDING"); : > "$LABEL_PENDING"
+  while IFS=$'\t' read -r pr branch tickets; do
+    [ -n "$pr" ] || continue
+    if ! state=$(gh_retry pr view "$pr" --json state --jq .state); then
+      printf '%s\t%s\t%s\n' "$pr" "$branch" "$tickets" >> "$LABEL_PENDING"; continue
+    fi
+    [ "$state" = "OPEN" ] || { log "#${pr} is ${state} — its label is no longer needed"; continue; }
+    enqueue_pr "$pr" "$branch" "$tickets"   # a label that fails again goes back on the list
+  done <<< "$pending"
 }
 
 # ---- triage phase (as issue-loop.sh) ------------------------------------------
@@ -483,6 +507,7 @@ while :; do
   check_stop
   cycle=$((cycle+1))
   banner "CYCLE $cycle  —  $(ts)"
+  retry_labels
   # The gate: a full pipeline means the review and merge stages are behind. Building more
   # only makes the queue longer and the conflicts with main more likely.
   n_pipeline=$(queue_pipeline_count)

@@ -10,9 +10,11 @@ Metrics lines (written by build-loop.sh, review-loop.sh and merge-loop.sh):
   time  loop  worktree  event  pr/ticket  seconds
   loop     build:<tracker> | review | merge
   events   build_start, build_end:<ok|failed|no_progress|no_work>, queued,
+           tracked (a build loop adopted a row discovery queued first: names its tracker),
            review_start, review_end:<reviewed|blocked|inconclusive|merged|closed>,
            merge_start:<merge|full> (phase 1: merge_start), merge_end:<merged|blocked|inconclusive|closed>,
-           dequeued:<merged|closed|parked|gone> (seconds = time since queued), idle_start, idle_end
+           dequeued:<merged|closed|parked|gone> (seconds = time since queued; gone = open
+           without the label, or GitHub did not say), idle_start, idle_end
   merge_start:merge = the merge stage on a reviewed PR (do-pr merge with its stamp);
   merge_start:full  = the full do-pr auto on a PR with no usable stamp.
 
@@ -91,9 +93,11 @@ def main():
     inside = [e for e in events if start <= e["time"] <= now]
     window_seconds = max(1, (now - start).total_seconds())
 
-    # The tracker of each PR comes from its `queued` line, which may predate the window.
+    # The tracker of each PR comes from a build loop's `queued` line, or its `tracked` line when
+    # discovery queued the PR first; either may predate the window.
     tracker_of = {e["ref"]: e["loop"].split(":", 1)[1] for e in events
-                  if e["event"] == "queued" and e["loop"].startswith("build:")}
+                  if e["event"] in ("queued", "tracked") and e["loop"].startswith("build:")
+                  and e["loop"] != "build:-"}
 
     print("loop-report — %s → %s UTC (%s)   %s" % (start.strftime("%Y-%m-%d %H:%M"),
                                                  now.strftime("%Y-%m-%d %H:%M"), args.since, args.file))

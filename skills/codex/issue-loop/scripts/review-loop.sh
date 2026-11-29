@@ -95,6 +95,7 @@ review_one() {  # review_one <pr> <branch> <earlier attempts>
   if [ "$prstate" = "MERGED" ]; then
     ok "PR #${pr} was merged during the review (outside the loops) — removing it from the queue"
     metric review_end:merged "#${pr}" "$secs"
+    warn_unclosed_tickets "$pr" "$(queue_lines | awk -F'\t' -v pr="$pr" '$2 == pr { print $5; exit }')"
     dequeue "$pr" merged
     LAST_RESULT="merged"; return
   elif [ "$prstate" = "CLOSED" ]; then

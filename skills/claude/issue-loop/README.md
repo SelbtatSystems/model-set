@@ -328,8 +328,10 @@ Metrics events: `build_start`, `build_end:<ok|failed|no_progress|no_work>`, `que
 `review_start`, `review_end:<reviewed|blocked|inconclusive|merged|closed>`,
 `merge_start:<merge|full>` (phase 1 wrote `merge_start`),
 `merge_end:<merged|blocked|inconclusive|closed>`,
-`dequeued:<merged|closed|parked|gone>` (seconds = time since `queued_at`; `gone` =
-discovery removed it), `idle_start`,
+`dequeued:<merged|closed|parked|gone>` (seconds = time since `queued_at`; discovery asks
+GitHub why a row left, so a PR merged by hand counts as `merged`; `gone` = still open without
+the label, or GitHub did not say), `tracked` (a build loop adopted a row that discovery queued
+first; it names the PR's tracker for the report), `idle_start`,
 `idle_end` (seconds idle; a build loop held by the gate is idle too). Print the report:
 
 ```bash
@@ -369,7 +371,12 @@ labelled PRs, and while the review loop is busy (~20 min per PR) an idle merge
 loop still takes a PR that was labelled meanwhile. The build loops do not run it;
 they label their PR and append the row themselves. Because discovery drops an
 unclaimed row whose PR has no label, a build loop that cannot add the label says
-so (`could not add the merge-queue label to #N`) — add it by hand.
+so (`could not add the merge-queue label to #N — trying again every cycle`), keeps
+the PR in `issue-loop-logs/label-pending`, and at the start of each cycle labels it
+and queues it again (a PR that is no longer open leaves the list). A PR merged
+outside the loops had no merging agent, so nobody set its tickets `done`: the loop
+that sees it warns (`#N was merged outside the loops — check that ticket(s) … read
+**Triage:** done`).
 
 **States.** One per PR: `queued` → `reviewing` → `reviewed` → `merging`, then
 the row leaves the queue (merged or closed), or goes to `pr-parked.tsv` from any

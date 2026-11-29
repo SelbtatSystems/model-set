@@ -374,16 +374,19 @@ _clean_field() { printf '%s' "$1" | tr '\t\n' '  '; }
 # the next rewrite fills the missing columns in. No migration step for the live file.
 QUEUE_NORM='if ($7 == "") $7 = "queued"; if ($8 == "") $8 = "-"; if ($9 == "") $9 = "-"; if ($10 == "") $10 = 0;'
 
-# returns 0 = appended, 3 = that PR is already queued, 4 = it is parked (a person decides)
-# A row that discovery queued first has no tracker; the build loop's append fills in the
-# tracker, ticket(s) and worktree (it still returns 3), so the build loop sees its own PR.
+# returns 0 = appended, 3 = that PR is already queued, 4 = it is parked (a person decides),
+#         6 = discovery had queued it first with no tracker: this append filled in the tracker,
+#             ticket(s) and worktree, so the build loop sees its own PR (do-issue adds the label
+#             before its run ends, so this is the common case)
 _queue_append_unlocked() {
   local pr="$1" line="$2" tracker tickets worktree
   if awk -F'\t' -v pr="$pr" '$2 == pr { found = 1 } END { exit !found }' "$PR_QUEUE" 2>/dev/null; then
     IFS=$'\t' read -r _ _ _ tracker tickets worktree _ <<< "$line"
-    if [ "$tracker" != "-" ]; then
+    if [ "$tracker" != "-" ] \
+       && awk -F'\t' -v pr="$pr" '$2 == pr && $4 == "-" { f = 1 } END { exit !f }' "$PR_QUEUE"; then
       _rewrite "$PR_QUEUE" "$QUEUE_NORM"' if ($2 == pr && $4 == "-") { $4 = t; $5 = k; $6 = w } print' \
         "pr=$pr" "t=$tracker" "k=$tickets" "w=$worktree" || return 1
+      return 6
     fi
     return 3
   fi
@@ -522,7 +525,7 @@ stamp_remove() {  # stamp_remove <pr>
 # time a loop first saw the label). An unclaimed row whose PR is no longer open with the label
 # (merged, closed, or the owner took the label off to merge it himself) leaves the queue with
 # its stamp. A claimed row stays: the loop that holds it reads GitHub when its run ends.
-# Prints "queued <pr> <branch>" and "gone <pr> <queued_at>" lines, tab-separated.
+# Prints "queued <pr> <branch>" and "gone <pr> <queued_at> <ticket(s)>" lines, tab-separated.
 _queue_discover_unlocked() {
   local listing="$1" pr branch rc
   _queue_release_dead_unlocked || return 1
@@ -538,7 +541,7 @@ _queue_discover_unlocked() {
   local gone
   gone=$(queue_lines | awk -F'\t' -v open="$(cut -f1 <<< "$listing" | tr '\n' ' ')" '
     BEGIN { n = split(open, o, " "); for (i = 1; i <= n; i++) keep[o[i]] = 1 }
-    $8 == "-" && !($2 in keep) { print $2 "\t" $1 }')
+    $8 == "-" && !($2 in keep) { print $2 "\t" $1 "\t" $5 }')
   [ -n "$gone" ] || return 0
   while IFS=$'\t' read -r pr _; do
     _queue_remove_unlocked "$pr" || return 1
@@ -546,8 +549,11 @@ _queue_discover_unlocked() {
   sed 's/^/gone\t/' <<< "$gone"
 }
 # returns 0 = the queue matches GitHub, 1 = GitHub did not answer (nothing changed), 2 = write failed
+# A removed row's metric names why it left: GitHub is asked once per removed PR, outside the
+# lock. A PR merged by hand counts as merged in loop-report; one GitHub does not answer about,
+# or one that is still open without the label (the owner took it off), is "gone".
 queue_discover() {
-  local raw listing="" pr branch prefix skip out kind ref extra epoch
+  local raw listing="" pr branch prefix skip out kind ref extra tickets epoch why
   raw=$(gh_retry pr list --label "$MERGE_QUEUE_LABEL" --state open --limit 200 \
           --json number,headRefName --jq '.[] | "\(.number)\t\(.headRefName)"') || {
     warn "discovery: could not list the ${MERGE_QUEUE_LABEL} PRs — the queue stays as it is"
@@ -569,15 +575,28 @@ queue_discover() {
     err "discovery: could not write $PR_QUEUE"
     return 2
   }
-  while IFS=$'\t' read -r kind ref extra; do
+  while IFS=$'\t' read -r kind ref extra tickets; do
     case "$kind" in
       queued) log "discovery: queued #${ref} (${extra})"; metric queued "#${ref}" ;;
-      gone)   log "discovery: #${ref} is no longer open with the ${MERGE_QUEUE_LABEL} label — removed"
+      gone)   case "$(gh_retry pr view "$ref" --json state --jq .state 2>/dev/null)" in
+                MERGED) why=merged ;;
+                CLOSED) why=closed ;;
+                *)      why=gone ;;
+              esac
+              log "discovery: #${ref} is no longer open with the ${MERGE_QUEUE_LABEL} label (${why}) — removed"
+              [ "$why" = merged ] && warn_unclosed_tickets "$ref" "$tickets"
               epoch=$(date -u -d "$extra" +%s 2>/dev/null) || epoch=""
-              metric dequeued:gone "#${ref}" "${epoch:+$(( $(date +%s) - epoch ))}" ;;
+              metric "dequeued:${why}" "#${ref}" "${epoch:+$(( $(date +%s) - epoch ))}" ;;
     esac
   done <<< "$out"
   return 0
+}
+
+# do-pr sets a PR's tickets done after it merges the PR. A PR merged outside the loops had no
+# such agent, so its tickets may still read in-review, and the tickets they block never start.
+warn_unclosed_tickets() {  # warn_unclosed_tickets <pr> <ticket(s)|->
+  [ -n "${2:-}" ] && [ "$2" != "-" ] || return 0
+  warn "#$1 was merged outside the loops — check that ticket(s) $2 read **Triage:** done, or the tickets they block never start"
 }
 
 # The label is created once per repository, the first time a loop needs it.
@@ -725,6 +744,7 @@ claim_runnable() {  # claim_runnable <to-state> <from-state>...
       IFS=$'\t' read -r state head base <<< "$info"
       case "$state" in
         MERGED) ok "#${pr} is already merged (outside this loop) — removing it from the queue"
+                warn_unclosed_tickets "$pr" "$tickets"
                 dequeue "$pr" merged; return 2 ;;
         CLOSED) warn "#${pr} was closed — removing it from the queue"
                 dequeue "$pr" closed; continue ;;

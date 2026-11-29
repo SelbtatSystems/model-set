@@ -123,6 +123,9 @@ files you searched. Change nothing outside that folder."
 build_prompt() {  # build_prompt <tracker> <not-done-tickets, comma-separated or empty>
   local p
   p="/do-issue Work $1 — that folder ONLY, ignore every other tracker. \
+Its tickets are $1/issues/NN-*.md; list them with \
+rg -H -m3 '^\\*\\*(Triage|Priority|Blocked by):' $1/issues/ . Run every git command from the \
+worktree root (git -C <worktree> when your cwd is elsewhere). \
 Pick the ticket yourself: a ready-for-agent ticket with a '**Priority:** next' line whose '**Blocked by:**' \
 entries are all done comes first (the lowest-numbered of them); otherwise the lowest-numbered \
 ready-for-agent ticket whose '**Blocked by:**' \

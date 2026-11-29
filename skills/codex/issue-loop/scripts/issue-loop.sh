@@ -757,6 +757,9 @@ run_build() {
   # and lets follow-up issues filed by QA be picked up on later cycles.
   run_codex "$MAIN_MODEL" "$MAIN_EFFORT" "$logfile" \
     "\$do-issue Work ${TRACKER_DIR} — that folder ONLY, ignore every other tracker. \
+Its tickets are ${TRACKER_DIR}/issues/NN-*.md; list them with \
+rg -H -m3 '^\\*\\*(Triage|Priority|Blocked by):' ${TRACKER_DIR}/issues/ . Run every git command from the \
+worktree root (git -C <worktree> when your cwd is elsewhere). \
 Read AGENTS.md and follow the installed Codex do-issue skill through verification, PR creation, \
 and tracker update. This invocation authorizes that existing autonomous workflow. Wait for every \
 started test, CI job and delegated task before your final answer; report an actual blocker when \

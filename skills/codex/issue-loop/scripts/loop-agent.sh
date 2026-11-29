@@ -77,6 +77,9 @@ files you searched. Change nothing outside that folder."
 build_prompt() {  # build_prompt <tracker> <not-done-tickets, comma-separated or empty>
   local p
   p="\$do-issue Work $1 — that folder ONLY, ignore every other tracker. \
+Its tickets are $1/issues/NN-*.md; list them with \
+rg -H -m3 '^\\*\\*(Triage|Priority|Blocked by):' $1/issues/ . Run every git command from the \
+worktree root (git -C <worktree> when your cwd is elsewhere). \
 Read AGENTS.md and follow the installed Codex do-issue skill through verification, PR creation, \
 and tracker update. This invocation authorizes that existing autonomous workflow. Wait for every \
 started test, CI job and delegated task before your final answer; report an actual blocker when \

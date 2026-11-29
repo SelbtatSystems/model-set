@@ -18,7 +18,9 @@ How to wait:
 - `cd` to the repository path first.
 - Find the run if you only have a PR: `gh run list --commit <SHA> --json databaseId,name,status,conclusion`.
   (`gh pr checks` has no `--json` in gh 2.46: it fails with "unknown flag".)
-  Only runs for the given SHA count.
+  Only runs for the given SHA count. Several runs of one workflow on that SHA → only
+  the newest counts: an older one that ended `cancelled` was superseded (marking a PR
+  ready starts a new run and cancels the draft run). Report the newest run's result.
 - Wait with `gh run watch <run-id> --interval 30 --exit-status 2>&1 | tail -5`, or
   `gh pr checks <PR> --watch --interval 30 2>&1 | tail -15`. **Always `--interval 30`**:
   every refresh is a call against a shared API quota.

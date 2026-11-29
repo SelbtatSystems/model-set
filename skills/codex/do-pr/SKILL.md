@@ -318,6 +318,13 @@ demands, with no runtime errors.
    their dependants, not individual failed tests. If a fix or base merge changes
    the code, push it and require fresh applicable checks on the new snapshot.
    An old run always retries its original snapshot, even when `main` has moved.
+   A superseded run is not a red check: `gh pr ready` starts a new run on the
+   same head and the concurrency group cancels the draft run, but
+   `gh pr checks` still lists the cancelled rows as failing (#3196: a needless
+   full rerun, ~3 min). Judge CI by the newest run of each workflow for the head
+   SHA (`gh run list --commit <sha> --json databaseId,name,status,conclusion,createdAt`);
+   a cancelled run with a newer run of the same workflow on that SHA needs no
+   rerun.
    If the original snapshot cannot be established, do not reuse its successes
    as evidence for newer code. Follow a repository guard's explicit recovery
    rule: AgCore's draft-skip guard needs a full rerun to refresh draft outputs.

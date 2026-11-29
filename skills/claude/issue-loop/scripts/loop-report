@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Throughput report for the build and merge loops, from loop-metrics.tsv. Read-only.
+"""Throughput report for the build, review and merge loops, from loop-metrics.tsv. Read-only.
 
 Usage: loop-report [--since 7d] [--file PATH] [--now ISO-UTC]
   --since  window length: Nd, Nh or Nm, or a start date YYYY-MM-DD (UTC). Default 7d.
   --file   default: $LOOP_STATE_DIR/loop-metrics.tsv (~/.local/state/agcore/loop-metrics.tsv)
   --now    end of the window (tests); default: the current time
 
-Metrics lines (written by build-loop.sh and merge-loop.sh):
+Metrics lines (written by build-loop.sh, review-loop.sh and merge-loop.sh):
   time  loop  worktree  event  pr/ticket  seconds
-  loop     build:<tracker> | merge
+  loop     build:<tracker> | review | merge
   events   build_start, build_end:<ok|failed|no_progress|no_work>, queued,
-           merge_start, merge_end:<merged|blocked|inconclusive|closed>,
+           review_start, review_end:<reviewed|blocked|inconclusive|merged|closed>,
+           merge_start:<merge|full> (phase 1: merge_start), merge_end:<merged|blocked|inconclusive|closed>,
            dequeued:<merged|closed|parked|gone> (seconds = time since queued), idle_start, idle_end
+  merge_start:merge = the merge stage on a reviewed PR (do-pr merge with its stamp);
+  merge_start:full  = the full do-pr auto on a PR with no usable stamp.
 
 The phase-2 rule of thumb (ticket 03): add merge capacity only if more than 2 PRs wait
 for more than ~20 % of the time.
@@ -71,7 +74,7 @@ def p90(values):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build/merge loop throughput report.")
+    parser = argparse.ArgumentParser(description="Build/review/merge loop throughput report.")
     parser.add_argument("--since", default="7d")
     state_dir = os.environ.get("LOOP_STATE_DIR", os.path.expanduser("~/.local/state/agcore"))
     parser.add_argument("--file", default=os.path.join(state_dir, "loop-metrics.tsv"))
@@ -79,7 +82,7 @@ def main():
     args = parser.parse_args()
 
     if not os.path.isfile(args.file):
-        print("loop-report: no metrics file at %s — no build or merge loop has run yet" % args.file,
+        print("loop-report: no metrics file at %s — no build, review or merge loop has run yet" % args.file,
               file=sys.stderr)
         return 1
     now = parse_time(args.now) if args.now else dt.datetime.now(UTC).replace(microsecond=0)
@@ -117,6 +120,8 @@ def main():
         ("build time (all builds)", [e["seconds"] for e in inside if e["event"].startswith("build_end:")]),
         ("merge time (merged runs)", [e["seconds"] for e in inside if e["event"] == "merge_end:merged"]),
         ("merge time (all runs)", [e["seconds"] for e in inside if e["event"].startswith("merge_end:")]),
+        ("review time (reviewed runs)", [e["seconds"] for e in inside if e["event"] == "review_end:reviewed"]),
+        ("review time (all runs)", [e["seconds"] for e in inside if e["event"].startswith("review_end:")]),
         ("queued → merged", [e["seconds"] for e in inside if e["event"] == "dequeued:merged"]),
     ]
     print("\n%-30s%3s %8s %8s" % ("Durations", "n", "median", "p90"))
@@ -128,14 +133,27 @@ def main():
         else:
             print("%-30s%3d %8s %8s" % (label, 0, "-", "-"))
 
+    # ---- merges that had a review stamp ----
+    # The mode of a merge is on the last merge_start line for that PR before its merge_end.
+    mode_of, stamped, merged = {}, 0, 0
+    for e in events:
+        if e["time"] > now:
+            break
+        if e["event"].startswith("merge_start"):
+            mode_of[e["ref"]] = e["event"].partition(":")[2] or "full"
+        elif e["event"] == "merge_end:merged" and e["time"] >= start:
+            merged += 1
+            stamped += mode_of.get(e["ref"]) == "merge"
+    print("\nmerges with a review stamp: %d of %d (%.0f %%)" % (stamped, merged, 100.0 * stamped / merged if merged else 0.0))
+
     # ---- queue length over time ----
     # Replay the whole file so the length at the window start is right, measure inside it.
-    # Waiting = queued and not the one PR the merge loop is working on right now.
-    length, merging, waiting_max, over_two = 0, 0, 0, 0.0
+    # Waiting = queued and not the PR the merge loop or the review loop is working on now.
+    length, merging, reviewing, waiting_max, over_two = 0, 0, 0, 0, 0.0
     cursor = start
 
     def waiting():
-        return max(0, length - merging)
+        return max(0, length - merging - reviewing)
 
     for e in events:
         if e["time"] > now:
@@ -148,10 +166,14 @@ def main():
             length += 1
         elif e["event"].startswith("dequeued:"):
             length = max(0, length - 1)
-        elif e["event"] == "merge_start":
+        elif e["event"].startswith("merge_start"):
             merging = 1
         elif e["event"].startswith("merge_end:"):
             merging = 0
+        elif e["event"] == "review_start":
+            reviewing = 1
+        elif e["event"].startswith("review_end:"):
+            reviewing = 0
         if e["time"] >= start:
             waiting_max = max(waiting_max, waiting())
     if waiting() > 2:

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Exercise build-loop.sh, merge-loop.sh and loop-report offline; never launch an agent.
+"""Exercise build-loop.sh, review-loop.sh, merge-loop.sh and loop-report offline; never launch an agent.
 
 Run: python3 test_build_merge_loops.py
 Only the Python standard library, Bash, Git and flock are required. Every test gets its own
 temporary directory: a bare "origin", two clones standing in for the build worktree (wt1)
 and the merge worktree (wt3), a shared state dir, and fake gh / codex / claude / npm / sleep.
+The review loop's wt4 is a `git worktree` of wt3, so the two share one git store as the
+AgCore worktrees do: the merge loop sees the review loop's local commits without a push.
 
 The Codex runners are the primary target. Every test class runs a second time against the
 Claude twin with the same fake installed as `claude` on PATH.
@@ -108,7 +110,8 @@ if name == "codex":
 else:
     assert "--print" in args and "stream-json" in args, args
     prompt = args[args.index("--print") + 1]
-phase = "merge" if "do-pr" in prompt[:8] else "build" if "do-issue" in prompt[:10] else "triage" if "triage" in prompt[:8] else "unknown"
+phase = ("review" if re.match(r"[/$]do-pr review ", prompt) else "merge" if "do-pr" in prompt[:8]
+         else "build" if "do-issue" in prompt[:10] else "triage" if "triage" in prompt[:8] else "unknown")
 branch_now = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], capture_output=True, text=True).stdout.strip()
 record(prompt=prompt, phase=phase, branch=branch_now,
        compact_window=os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
@@ -159,6 +162,31 @@ if phase == "build":
 elif phase == "triage":
     for t in (pathlib.Path(os.getcwd()) / "tracker" / "issues").glob("*.md"):
         t.write_text(t.read_text().replace("**Triage:** needs-triage", "**Triage:** ready-for-agent"))
+elif phase == "review":
+    pr = int(re.search(r"#([0-9]+)", prompt).group(1))
+    calls = state.setdefault("review_calls", {})
+    calls[str(pr)] = calls.get(str(pr), 0) + 1
+    plan = state.get("review", {}).get(str(pr), ["reviewed"])
+    outcome = plan[min(calls[str(pr)], len(plan)) - 1]
+    target = next(p for p in state["prs"] if p["number"] == pr)
+    stamp = "<<<REVIEWED #%d sha=%s tier=medium findings=2 fixed=%d>>>"
+    if outcome == "fix":                 # a review fix, committed locally and never pushed
+        pathlib.Path("review-fix-%d.txt" % pr).write_text("fixed\n")
+        git("add", "review-fix-%d.txt" % pr)
+        git("commit", "-q", "-m", "Review fix for #%d" % pr)
+        final = "Review done.\n" + stamp % (pr, git("rev-parse", "HEAD"), 1)
+    elif outcome == "reviewed":
+        final = "Review done.\n" + stamp % (pr, git("rev-parse", "--short", "HEAD"), 0)
+    elif outcome == "bad_sha":
+        final = stamp % (pr, "deadbeef" * 5, 0)
+    elif outcome == "blocked":
+        final = "<<<MERGE_BLOCKED #%d needs the owner>>>" % pr
+    elif outcome == "inconclusive":
+        final = "Review incomplete."
+    elif outcome == "merged":
+        target["state"] = "MERGED"
+    elif outcome == "usage_limit":
+        limit = True
 elif phase == "merge":
     pr = int(re.search(r"#([0-9]+)", prompt).group(1))
     calls = state.setdefault("merge_calls", {})
@@ -210,6 +238,7 @@ exit 0
 
 class LoopHarness:
     HOST = "codex"
+    LABELS = ()        # labels self.pr() gives a PR by default (the review/merge tests: merge-queue)
 
     def setUp(self):
         self.scripts = HOSTS[self.HOST]
@@ -230,13 +259,14 @@ class LoopHarness:
         (self.top / "home").mkdir()
         self.env = os.environ.copy()
         for key in ("MAIN_MODEL", "PR_MODEL", "MAIN_EFFORT", "PR_EFFORT", "BASE_BRANCH", "MAIN_BRANCH",
+                    "BUILD_WAIT_MINUTES", "MAX_PIPELINE", "REVIEW_POLL_MINUTES",
                     "MAIN_CONFIG_DIR", "PR_CONFIG_DIR", "STOP_AFTER_SLEEPS", "ISSUE_LOOP_ARGV0",
                     "AGENT_COMPACT_WINDOW", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"):
             self.env.pop(key, None)
         self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", LOOP_TEST_ROOT=str(self.top),
                         HOME=str(self.top / "home"), LOOP_STATE_DIR=str(self.state_dir),
                         XDG_CACHE_HOME=str(self.top / "cache"),
-                        CYCLE_MINUTES="1", MERGE_POLL_MINUTES="1", MAX_FAILS="2", PRETTY_OUTPUT="0",
+                        CYCLE_MINUTES="1", MERGE_POLL_MINUTES="1", REVIEW_POLL_MINUTES="1", MAX_FAILS="2", PRETTY_OUTPUT="0",
                         GH_RETRIES="2", GH_RETRY_BASE="0", AUTO_MIGRATE="1",
                         LOG_DIR="./issue-loop-logs", STOP_FILE=".issue-loop-stop",
                         GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
@@ -278,7 +308,7 @@ class LoopHarness:
         text = ((wt or self.wt1) / "tracker" / "issues" / name).read_text()
         return next(l for l in text.splitlines() if l.startswith("**Triage:**")).split()[-1]
 
-    def pr(self, number, branch, state="OPEN", base="main", push=True, labels=()):
+    def pr(self, number, branch, state="OPEN", base="main", push=True, labels=None):
         if push:
             self.git(self.seed, "switch", "-q", "-c", branch, "origin/main")
             (self.seed / (branch.replace("/", "_") + ".txt")).write_text(branch + "\n")
@@ -286,7 +316,8 @@ class LoopHarness:
             self.git(self.seed, "commit", "-q", "-m", branch)
             self.git(self.seed, "push", "-q", "origin", branch)
             self.git(self.seed, "switch", "-q", "main")
-        self.state["prs"].append(dict(number=number, branch=branch, base=base, state=state, labels=list(labels)))
+        self.state["prs"].append(dict(number=number, branch=branch, base=base, state=state,
+                                      labels=list(self.LABELS if labels is None else labels)))
 
     def queue(self, *rows):
         """rows: (queued_at, pr, branch, tracker, ticket, worktree)"""
@@ -368,13 +399,20 @@ class LoopHarness:
 
 # ---------------------------------------------------------------------------
 class BuildLoopTests(LoopHarness, unittest.TestCase):
-    def test_build_queues_its_pr_and_next_cycle_builds_without_waiting(self):
+    def test_build_queues_its_pr_and_next_cycle_builds_without_waiting_by_default(self):
         self.ticket("01-alpha.md", "ready-for-agent")
         self.ticket("02-beta.md", "ready-for-agent")
-        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="0")
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)   # BUILD_WAIT_MINUTES unset
         self.assertEqual(rc, 0, self.output)
         self.assertEqual([c["phase"] for c in self.agents], ["build", "build"], self.output)
         self.assertEqual(self.sleeps_before(1), 0, "second build waited")
+        self.assertIn("wait after a build=0m", self.output)
+        # the label is the entry signal: the runner adds it before it appends the row
+        self.assertEqual([p.get("labels") for p in self.mock_state()["prs"] if p["number"] in (10, 11)],
+                         [["merge-queue"], ["merge-queue"]])
+        self.assertIn(["pr", "edit", "10", "--add-label", "merge-queue"], self.gh)
+        self.assertEqual(self.mock_state()["labels"], ["merge-queue"])   # created once at the start
+        self.assertEqual(self.git(self.wt1, "branch", "--show-current"), "chore/wt1-base", self.output)
         queue = self.rows("pr-queue.tsv")
         self.assertEqual([(r[1], r[2], r[3], r[4], r[5]) for r in queue],
                          [("10", "feature/01-alpha", "tracker", "01-alpha.md", str(self.wt1)),
@@ -387,10 +425,10 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.assertFalse(any("do-pr" in c["prompt"] for c in self.agents))
         self.assertFalse(any(a[:2] == ["pr", "merge"] for a in self.gh))
 
-    def test_build_waits_build_wait_minutes_after_a_build_by_default(self):
+    def test_build_waits_build_wait_minutes_after_a_build_when_set(self):
         self.ticket("01-alpha.md", "ready-for-agent")
         self.ticket("02-beta.md", "ready-for-agent")
-        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="1")
         self.assertEqual(rc, 0, self.output)
         # The stop file lands during the post-build wait, so the second ticket is not built.
         self.assertEqual([c["phase"] for c in self.agents], ["build"], self.output)
@@ -582,6 +620,63 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
                 rc, out = self.release(proc)
             self.assertIn(rc, (0, 2), out)
 
+    # ---- phase 2: the pipeline gate, no build wait, in-review blockers ----------------
+    def pipeline(self, n, parked=0):
+        """n rows of another tracker in every pipeline state, plus <parked> parked PRs."""
+        live = os.getpid()
+        states = [("queued", "-", "-"), ("reviewing", f"{live}@/wt4", "queued"), ("reviewed", "-", "-"),
+                  ("merging", f"{live}@/wt3", "reviewed")]
+        for i in range(n):
+            st, by, frm = states[i % len(states)]
+            self.queue((f"2026-11-29T01:0{i}:00Z", 60 + i, f"feature/other-{i}", "other/tracker", "-", "/wt9", st, by, frm, "0"))
+        with (self.state_dir / "pr-parked.tsv").open("a") as stream:
+            for i in range(parked):
+                stream.write("\t".join(["2026-11-29T00:00:00Z", str(80 + i), f"feature/parked-{i}", "other/tracker",
+                                        "-", "/wt9", "2026-11-29T00:30:00Z", "blocked: x"]) + "\n")
+
+    def test_gate_skips_the_turn_above_max_pipeline(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.pipeline(5)
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)
+        self.assertEqual(rc, 0, self.output)
+        self.assertEqual(self.agents, [], self.output)
+        self.assertIn("skip: 5 PRs in the pipeline (more than 4) — no build this turn", self.output)
+        self.assertEqual(self.role("01-alpha.md"), "ready-for-agent")
+        self.assertFalse(any(c["tool"] == "npm" for c in self.calls), "a gated turn still synced")
+        self.assertEqual([(r[3], r[4]) for r in self.metrics()], [("idle_start", "-"), ("idle_end", "-")])
+
+    def test_gate_builds_at_four_and_leaves_parked_prs_out(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.ticket("02-beta.md", "ready-for-agent")
+        self.pipeline(4, parked=3)
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)
+        self.assertEqual(rc, 0, self.output)
+        # 4 in the pipeline → one build; its PR makes 5 → the next turn is skipped
+        self.assertEqual([c["phase"] for c in self.agents], ["build"], self.output)
+        self.assertIn("skip: 5 PRs in the pipeline", self.output)
+        self.assertEqual(self.role("02-beta.md"), "ready-for-agent")
+
+    def test_max_pipeline_can_be_chosen_and_must_be_a_number(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.pipeline(5)
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, MAX_PIPELINE="5"), 0, self.output)
+        self.assertEqual([c["phase"] for c in self.agents], ["build"], self.output)
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", MAX_PIPELINE="four"), 1, self.output)
+        self.assertIn("MAX_PIPELINE must be a whole number", self.output)
+
+    def test_ticket_behind_an_in_review_blocker_waits_and_another_one_builds(self):
+        self.ticket("01-alpha.md", "in-review")
+        self.ticket("02-beta.md", "ready-for-agent", ["01-alpha.md"])
+        self.ticket("03-gamma.md", "ready-for-agent")
+        self.state["build_role"] = "in-review"
+        rc = self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1)
+        self.assertEqual(rc, 0, self.output)
+        self.assertEqual([c["phase"] for c in self.agents], ["build"], self.output)
+        self.assertEqual(self.role("02-beta.md"), "ready-for-agent")
+        self.assertEqual(self.role("03-gamma.md"), "in-review")
+        self.assertEqual([(r[1], r[4]) for r in self.rows("pr-queue.tsv")], [("10", "03-gamma.md")])
+        self.assertIn("waiting for 1 queued PR(s) of this tracker to merge", self.output)
+
     def test_metrics_lines_for_build_queue_and_idle(self):
         self.ticket("01-alpha.md", "ready-for-agent")
         self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1, BUILD_WAIT_MINUTES="0"), 0, self.output)
@@ -596,6 +691,8 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 class MergeLoopTests(LoopHarness, unittest.TestCase):
+    LABELS = ("merge-queue",)    # discovery drops a queued row whose PR has no label
+
     def merges(self):
         return [int(c["prompt"].split("#")[1].split()[0]) for c in self.agents if c["phase"] == "merge"]
 
@@ -681,15 +778,18 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
                    ("2026-11-27T10:05:00Z", 12, "feature/pr-12", "trackers/a", "02-a.md", self.wt1))
         self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
         self.assertEqual(self.merges(), [12])
-        self.assertIn("#11 was closed — removing it from the queue", self.output)
+        self.assertIn("#11 is no longer open with the merge-queue label — removed", self.output)
         self.assertEqual(self.rows("pr-queue.tsv"), [])
         self.assertEqual(self.rows("pr-parked.tsv"), [])
 
     def test_pr_merged_by_hand_is_removed_without_an_agent(self):
+        # discovery cannot answer, so the queue file stays as it is and the claim check finds it
         self.pr(11, "feature/pr-11", state="MERGED")
         self.queue(("2026-11-27T10:00:00Z", 11, "feature/pr-11", "trackers/a", "01-a.md", self.wt1))
+        self.state["gh_down"] = True
         self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
         self.assertEqual(self.agents, [])
+        self.assertIn("discovery: could not list the merge-queue PRs", self.output)
         self.assertIn("#11 is already merged", self.output)
         self.assertEqual(self.rows("pr-queue.tsv"), [])
 
@@ -705,12 +805,14 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual([r[1] for r in self.rows("pr-queue.tsv")], ["12"])
         self.assertIn("targets feature/parent", self.output)
 
-    def test_empty_queue_polls_the_file_without_github_calls(self):
+    def test_empty_queue_polls_with_one_discovery_call_and_no_git(self):
         rc = self.run_loop("merge-loop.sh", self.wt3, stop_after=150)
         self.assertEqual(rc, 0, self.output)
-        self.assertEqual(self.gh, [["auth", "status"]])
+        self.assertEqual([a[:2] for a in self.gh[:3]], [["auth", "status"], ["label", "list"], ["label", "create"]])
+        self.assertEqual(len(self.gh), 3 + 3, self.gh)           # 150 s at a 1-minute poll: 3 looks
+        self.assertTrue(all(a[:4] == ["pr", "list", "--label", "merge-queue"] for a in self.gh[3:]), self.gh)
         self.assertEqual(self.agents, [])
-        self.assertGreaterEqual(self.output.count("queue empty — next look"), 1)
+        self.assertGreaterEqual(self.output.count("nothing to merge — next look"), 1)
         self.assertNotIn("MERGE CYCLE", self.output)
         self.assertFalse(any(c["tool"] == "npm" for c in self.calls))
 
@@ -730,6 +832,8 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual(self.run_loop("merge-loop.sh", self.wt3), 75, self.output)
         self.assertIn("USAGE LIMIT", self.output)
         self.assertEqual([r[1] for r in self.rows("pr-queue.tsv")], ["11"])
+        self.assertEqual(self.rows("pr-queue.tsv")[0][6:], ["queued", "-", "-", "0"])   # the claim went back
+        self.assertEqual(self.git(self.wt3, "branch", "--show-current"), "chore/wt3-base")
         self.assertEqual(self.rows("pr-parked.tsv"), [])
 
     def test_dirty_tree_stops_before_any_agent(self):
@@ -783,6 +887,95 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("Merged PR #11", out)
 
+    # ---- phase 2: reviewed first, else the oldest queued in full -------------------------
+    def tip(self, branch):
+        return self.git(self.seed, "rev-parse", "origin/" + branch)
+
+    def test_reviewed_pr_goes_before_an_older_queued_one_with_its_stamp(self):
+        self.pr(11, "feature/pr-11")
+        self.pr(12, "feature/pr-12")
+        self.queue(("2026-11-29T09:00:00Z", 11, "feature/pr-11", "trackers/a", "01-a.md", self.wt1),
+                   ("2026-11-29T10:00:00Z", 12, "feature/pr-12", "trackers/a", "02-a.md", self.wt1, "reviewed", "-", "-", "0"))
+        sha = self.tip("feature/pr-12")
+        (self.state_dir / "pr-stamps.tsv").write_text("\t".join(["12", sha, "medium", "2", "1", "2026-11-29T10:30:00Z"]) + "\n")
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        self.assertEqual(self.merges(), [12, 11], self.output)
+        self.assertEqual(self.agents[0]["prompt"], self.sigil + "do-pr merge #12 sha=" + sha)
+        self.assertEqual(self.agents[1]["prompt"], self.sigil + "do-pr auto #11")
+        self.assertEqual([self.sleeps_before(i) for i in range(2)], [0, 0])
+        self.assertEqual(self.rows("pr-queue.tsv"), [])
+        self.assertEqual(self.rows("pr-stamps.tsv"), [])           # merged: row and stamp leave together
+        starts = [(r[3], r[4]) for r in self.metrics() if r[3].startswith("merge_start")]
+        self.assertEqual(starts, [("merge_start:merge", "#12"), ("merge_start:full", "#11")])
+        self.assertEqual(self.git(self.wt3, "branch", "--show-current"), "chore/wt3-base")
+
+    def test_stamp_that_is_not_in_the_branch_gets_the_full_flow(self):
+        for n in (12, 13, 14):
+            self.pr(n, f"feature/pr-{n}")
+            self.queue((f"2026-11-29T10:{n}:00Z", n, f"feature/pr-{n}", "trackers/a", "-", self.wt1, "reviewed", "-", "-", "0"))
+        main = self.git(self.seed, "rev-parse", "origin/main")
+        (self.state_dir / "pr-stamps.tsv").write_text(
+            "\t".join(["12", "deadbeef" * 5, "low", "0", "0", "2026-11-29T10:30:00Z"]) + "\n"
+            + "\t".join(["13", main, "low", "0", "0", "2026-11-29T10:30:00Z"]) + "\n")   # 14 has none
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        self.assertEqual([c["prompt"] for c in self.agents],
+                         [self.sigil + "do-pr auto #12", self.sigil + "do-pr merge #13 sha=" + main,
+                          self.sigil + "do-pr auto #14"])
+        self.assertIn("the review stamp deadbee of #12 is not in the history of feature/pr-12", self.output)
+        self.assertIn("#13 has 1 commit(s) after the review stamp", self.output)
+        self.assertIn("#14 is reviewed but has no stamp", self.output)
+
+    def test_inconclusive_merge_stage_goes_back_to_reviewed_with_its_stamp(self):
+        self.pr(12, "feature/pr-12")
+        self.queue(("2026-11-29T10:00:00Z", 12, "feature/pr-12", "trackers/a", "-", self.wt1, "reviewed", "-", "-", "0"))
+        sha = self.tip("feature/pr-12")
+        (self.state_dir / "pr-stamps.tsv").write_text("\t".join(["12", sha, "low", "0", "0", "2026-11-29T10:30:00Z"]) + "\n")
+        self.state["merge"] = {"12": ["inconclusive", "merge"]}
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1, MAX_FAILS="3"), 0, self.output)
+        prompts = [c["prompt"] for c in self.agents]
+        self.assertEqual(len(prompts), 2, self.output)
+        self.assertTrue(all(p.startswith(self.sigil + "do-pr merge #12 sha=" + sha) for p in prompts), prompts)
+        self.assertIn("RETRY (attempt 2)", prompts[1])
+        self.assertEqual(self.rows("pr-queue.tsv"), [])
+
+    def test_a_pr_in_review_is_never_taken(self):
+        self.pr(11, "feature/pr-11")
+        self.pr(12, "feature/pr-12")
+        held = ("2026-11-29T09:00:00Z", 11, "feature/pr-11", "trackers/a", "-", self.wt1, "reviewing", f"{os.getpid()}@/wt4", "queued", "0")
+        self.queue(held, ("2026-11-29T10:00:00Z", 12, "feature/pr-12", "trackers/a", "-", self.wt1))
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        self.assertEqual(self.merges(), [12], self.output)
+        self.assertEqual(self.rows("pr-queue.tsv"), [[str(c) for c in held]])
+        self.assertFalse(any(a[:3] == ["pr", "view", "11"] for a in self.gh), self.gh)
+
+    def test_a_dead_claim_is_released_and_the_pr_is_merged(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T09:00:00Z", 11, "feature/pr-11", "trackers/a", "-", self.wt1, "merging", f"{dead.pid}@/wt3", "queued", "1"))
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1, MAX_FAILS="3"), 0, self.output)
+        self.assertEqual(self.merges(), [11], self.output)
+        self.assertIn("RETRY (attempt 2)", self.agents[0]["prompt"])
+        self.assertEqual(self.rows("pr-queue.tsv"), [])
+
+    def test_with_no_review_loop_a_labelled_pr_is_discovered_and_merged_in_full(self):
+        self.pr(21, "feature/interactive")                         # labelled by an interactive session
+        self.pr(22, "feature/no-label", labels=())
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        self.assertEqual([c["prompt"] for c in self.agents], [self.sigil + "do-pr auto #21"])
+        self.assertIn("discovery: queued #21 (feature/interactive)", self.output)
+        self.assertEqual(next(p for p in self.mock_state()["prs"] if p["number"] == 22)["state"], "OPEN")
+        self.assertEqual([(r[3], r[4]) for r in self.metrics()][:3],
+                         [("queued", "#21"), ("merge_start:full", "#21"), ("merge_end:merged", "#21")])
+
+    def test_merge_poll_minutes_defaults_to_two(self):
+        env = dict(self.env)
+        env.pop("MERGE_POLL_MINUTES")
+        self.env = env
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        self.assertIn("poll=2m (nothing to merge)", self.output)
+        self.assertIn("nothing to merge — next look — 02:00 left", self.output)
+
     def test_metrics_lines_for_merges(self):
         self.pr(11, "feature/pr-11")
         self.pr(12, "feature/pr-12")
@@ -793,11 +986,185 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
         rows = self.metrics()
         self.assertTrue(all(len(r) == 6 and r[1] == "merge" and r[2] == str(self.wt3) for r in rows), rows)
         self.assertEqual([(r[3], r[4]) for r in rows],
-                         [("merge_start", "#11"), ("merge_end:merged", "#11"), ("dequeued:merged", "#11"),
-                          ("merge_start", "#12"), ("merge_end:blocked", "#12"), ("dequeued:parked", "#12"),
+                         [("merge_start:full", "#11"), ("merge_end:merged", "#11"), ("dequeued:merged", "#11"),
+                          ("merge_start:full", "#12"), ("merge_end:blocked", "#12"), ("dequeued:parked", "#12"),
                           ("idle_start", "-"), ("idle_end", "-")])
         # queued long ago: the wait from queued_at to the merge is in the dequeued line
         self.assertGreater(int(rows[2][5]), 3600)
+
+
+# ---------------------------------------------------------------------------
+class ReviewLoopTests(LoopHarness, unittest.TestCase):
+    LABELS = ("merge-queue",)
+
+    def setUp(self):
+        super().setUp()
+        # wt4 shares wt3's git store, as every AgCore worktree shares AgCore/.git
+        self.wt4 = self.top / "wt4"
+        self.git(self.wt3, "worktree", "add", "-q", str(self.wt4), "-b", "chore/wt4-base")
+
+    def reviews(self):
+        return [int(c["prompt"].split("#")[1].split()[0]) for c in self.agents if c["phase"] == "review"]
+
+    def states(self):
+        """state, claimed_by, claimed_from, attempts per PR; a phase-1 row reads as queued."""
+        return {int(r[1]): (r + ["queued", "-", "-", "0"][len(r) - 6:])[6:10] for r in self.rows("pr-queue.tsv")}
+
+    def two_queued(self):
+        self.pr(11, "feature/pr-11")
+        self.pr(12, "feature/pr-12")
+        self.queue(("2026-11-29T10:05:00Z", 11, "feature/pr-11", "trackers/a", "01-a.md", self.wt1),
+                   ("2026-11-29T10:00:00Z", 12, "feature/pr-12", "trackers/a", "02-a.md", self.wt1))
+
+    def test_claims_the_oldest_queued_pr_stamps_it_and_leaves_the_base_branch(self):
+        self.two_queued()
+        self.state["review"] = {"12": ["fix"]}
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        self.assertEqual(self.reviews(), [12, 11], self.output)
+        self.assertEqual(self.agents[0]["prompt"], self.sigil + "do-pr review #12")
+        self.assertEqual([c["branch"] for c in self.agents], ["feature/pr-12", "feature/pr-11"])
+        self.assertEqual(self.sleeps_before(1), 0, "waited between two reviews")
+        self.assertEqual(self.git(self.wt4, "branch", "--show-current"), "chore/wt4-base")
+        self.assertEqual(self.states(), {11: ["reviewed", "-", "-", "0"], 12: ["reviewed", "-", "-", "0"]})
+        stamps = {r[0]: r for r in self.rows("pr-stamps.tsv")}
+        fix = self.git(self.wt4, "rev-parse", "feature/pr-12")
+        self.assertEqual(stamps["12"][1:5], [fix, "medium", "2", "1"])
+        # the agent stamped a short SHA; the stamp keeps the full one
+        self.assertEqual(stamps["11"][1], self.git(self.wt4, "rev-parse", "feature/pr-11"))
+        # never pushed, never ready, never merged: origin has only the builder's commit
+        self.assertNotEqual(self.git(self.seed, "ls-remote", "origin", "refs/heads/feature/pr-12").split()[0], fix)
+        self.assertFalse(any(a[:2] in (["pr", "merge"], ["pr", "ready"]) for a in self.gh), self.gh)
+        rows = self.metrics()
+        self.assertTrue(all(r[1] == "review" and r[2] == str(self.wt4) for r in rows), rows)
+        self.assertEqual([(r[3], r[4]) for r in rows],
+                         [("review_start", "#12"), ("review_end:reviewed", "#12"),
+                          ("review_start", "#11"), ("review_end:reviewed", "#11"),
+                          ("idle_start", "-"), ("idle_end", "-")])
+
+    def test_a_pr_the_merge_loop_holds_is_never_taken(self):
+        live = os.getpid()
+        for n in (11, 12, 13):
+            self.pr(n, f"feature/pr-{n}")
+        self.queue(("2026-11-29T09:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1, "merging", f"{live}@/wt3", "reviewed", "0"),
+                   ("2026-11-29T09:30:00Z", 12, "feature/pr-12", "t", "-", self.wt1, "reviewed", "-", "-", "0"),
+                   ("2026-11-29T10:00:00Z", 13, "feature/pr-13", "t", "-", self.wt1))
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        self.assertEqual(self.reviews(), [13], self.output)
+        self.assertEqual(self.states()[11], ["merging", f"{live}@/wt3", "reviewed", "0"])
+        self.assertEqual(self.states()[12], ["reviewed", "-", "-", "0"])
+
+    def test_blocked_is_parked_with_its_reason(self):
+        self.two_queued()
+        self.state["review"] = {"12": ["blocked"]}
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        self.assertEqual(self.reviews(), [12, 11], self.output)
+        self.assertEqual([(r[1], r[7]) for r in self.rows("pr-parked.tsv")], [("12", "blocked: needs the owner")])
+        self.assertEqual(self.states(), {11: ["reviewed", "-", "-", "0"]})
+        self.assertIn(("review_end:blocked", "#12"), [(r[3], r[4]) for r in self.metrics()])
+        self.assertIn(("dequeued:parked", "#12"), [(r[3], r[4]) for r in self.metrics()])
+
+    def test_inconclusive_goes_back_to_queued_after_the_others_then_parked(self):
+        self.pr(11, "feature/pr-11")
+        self.pr(12, "feature/pr-12")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1),
+                   ("2026-11-29T10:05:00Z", 12, "feature/pr-12", "t", "-", self.wt1))
+        self.state["review"] = {"11": ["inconclusive"]}
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        self.assertEqual(self.reviews(), [11, 12, 11], self.output)
+        self.assertIn("RETRY (attempt 2)", self.agents[2]["prompt"])
+        self.assertEqual([(r[1], r[7]) for r in self.rows("pr-parked.tsv")], [("11", "inconclusive after 2 attempts")])
+        self.assertNotIn("REPEATED INCONCLUSIVE", self.output)
+
+    def test_a_stamp_that_is_not_on_the_branch_counts_as_inconclusive(self):
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1))
+        self.state["review"] = {"11": ["bad_sha", "reviewed"]}
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1, MAX_FAILS="3"), 0, self.output)
+        self.assertEqual(self.reviews(), [11, 11], self.output)
+        self.assertIn("which is not on feature/pr-11", self.output)
+        self.assertEqual(self.states(), {11: ["reviewed", "-", "-", "1"]})
+        self.assertEqual([r[0] for r in self.rows("pr-stamps.tsv")], ["11"])
+
+    def test_a_dead_claim_is_released_and_the_pr_reviewed(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1, "reviewing", f"{dead.pid}@/wt4", "queued", "0"))
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        self.assertEqual(self.reviews(), [11], self.output)
+        self.assertEqual(self.states(), {11: ["reviewed", "-", "-", "0"]})
+
+    def test_discovery_queues_a_labelled_pr_and_skips_the_docs_lane(self):
+        self.pr(21, "feature/interactive")
+        self.pr(22, "documentation/guide")
+        self.pr(23, "feature/no-label", labels=())
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        self.assertEqual(self.reviews(), [21], self.output)
+        self.assertIn("not queuing #22 (documentation/guide)", self.output)
+        self.assertEqual(sorted(self.states()), [21])
+
+    def test_usage_limit_stops_and_gives_the_pr_back(self):
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1))
+        self.state["review"] = {"11": ["usage_limit"]}
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4), 75, self.output)
+        self.assertIn("USAGE LIMIT", self.output)
+        self.assertEqual(self.states(), {11: ["queued", "-", "-", "0"]})
+        self.assertEqual(self.git(self.wt4, "branch", "--show-current"), "chore/wt4-base")
+
+    def test_dirty_tree_stops_before_any_agent(self):
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1))
+        (self.wt4 / ".gitignore").write_text("changed\n")
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4), 1, self.output)
+        self.assertEqual(self.agents, [])
+        self.assertIn("GIT STATE NEEDS A HUMAN", self.output)
+        self.assertEqual(self.states(), {11: ["queued", "-", "-", "0"]})
+
+    def test_unreachable_github_skips_cycles_then_stops(self):
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1))
+        self.git(self.wt4, "remote", "set-url", "origin", str(self.top / "missing.git"))
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, NET_MAX_CYCLES="2"), 1, self.output)
+        self.assertEqual(self.agents, [])
+        self.assertIn("skipping this cycle (1/2 in a row)", self.output)
+        self.assertIn("GITHUB UNREACHABLE for 2 cycles in a row", self.output)
+        self.assertEqual(self.states(), {11: ["queued", "-", "-", "0"]})
+
+    def test_one_review_loop_per_machine_and_per_worktree(self):
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "t", "-", self.wt1))
+        proc = self.start_holding("review-loop.sh", self.wt4)
+        try:
+            other = subprocess.run(self.command("review-loop.sh", self.wt1, []), cwd=self.wt1, env=self.env,
+                                   text=True, capture_output=True, timeout=60)
+            self.assertEqual(other.returncode, 1, other.stdout)
+            self.assertIn("on this machine (one review loop per machine)", other.stdout + other.stderr)
+            same = subprocess.run(self.command("merge-loop.sh", self.wt4, []), cwd=self.wt4, env=self.env,
+                                  text=True, capture_output=True, timeout=60)
+            self.assertEqual(same.returncode, 1, same.stdout)
+            self.assertIn("is already running in this worktree", same.stdout + same.stderr)
+        finally:
+            rc, out = self.release(proc)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Reviewed PR #11", out)
+
+    def test_review_then_merge_uses_the_stamp_and_the_local_fix(self):
+        self.pr(11, "feature/pr-11")
+        self.queue(("2026-11-29T10:00:00Z", 11, "feature/pr-11", "trackers/a", "01-a.md", self.wt1))
+        self.state["review"] = {"11": ["fix"]}
+        self.assertEqual(self.run_loop("review-loop.sh", self.wt4, stop_after=1), 0, self.output)
+        fix = self.git(self.wt4, "rev-parse", "feature/pr-11")
+        (self.top / "calls.jsonl").unlink()
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        # merge mode means wt3 found the stamp in its branch: the unpushed review commit
+        self.assertEqual([c["prompt"] for c in self.agents], [self.sigil + "do-pr merge #11 sha=" + fix])
+        self.assertEqual(self.rows("pr-queue.tsv"), [])
+        self.assertEqual(self.rows("pr-stamps.tsv"), [])
+        report = subprocess.run(["python3", str(self.scripts / "loop-report"), "--since", "1d"],
+                                env=self.env, text=True, capture_output=True, timeout=30).stdout
+        self.assertIn("merges with a review stamp: 1 of 1 (100 %)", report)
+        self.assertRegex(report, r"review time \(reviewed runs\)\s+1 ")
 
 
 # ---------------------------------------------------------------------------
@@ -1013,7 +1380,7 @@ class QueueFileTests(LoopHarness, unittest.TestCase):
             self.skipTest("no Claude twin")
         for name in ("loop-common.sh", "loop-report", "agent-result.py"):
             self.assertEqual((HOSTS["codex"] / name).read_text(), (claude / name).read_text(), name)
-        for name in ("build-loop.sh", "merge-loop.sh"):
+        for name in ("build-loop.sh", "review-loop.sh", "merge-loop.sh"):
             codex = (HOSTS["codex"] / name).read_text().replace("~/.codex/", "~/.claude/")
             self.assertEqual(codex, (claude / name).read_text(), name)
 
@@ -1100,6 +1467,30 @@ class LoopReportTests(LoopHarness, unittest.TestCase):
         self.assertNotIn("00-old.md", out)
         self.assertNotIn("2026-11-10", out)
 
+    def test_report_prints_the_review_lines_and_the_stamp_share(self):
+        rows = [
+            ("2026-11-29T01:00:00Z", "review", "/wt4", "review_start", "#21", "-"),
+            ("2026-11-29T01:20:00Z", "review", "/wt4", "review_end:reviewed", "#21", "1200"),
+            ("2026-11-29T01:20:00Z", "review", "/wt4", "review_start", "#22", "-"),
+            ("2026-11-29T01:50:00Z", "review", "/wt4", "review_end:inconclusive", "#22", "1800"),
+            ("2026-11-29T01:21:00Z", "merge", "/wt3", "merge_start:merge", "#21", "-"),
+            ("2026-11-29T01:51:00Z", "merge", "/wt3", "merge_end:merged", "#21", "1800"),
+            ("2026-11-29T02:00:00Z", "merge", "/wt3", "merge_start", "#23", "-"),         # a phase-1 line
+            ("2026-11-29T02:40:00Z", "merge", "/wt3", "merge_end:merged", "#23", "2400"),
+            ("2026-11-29T03:00:00Z", "merge", "/wt3", "merge_start:full", "#22", "-"),
+            ("2026-11-29T03:45:00Z", "merge", "/wt3", "merge_end:merged", "#22", "2700"),
+        ]
+        metrics = self.top / "metrics.tsv"
+        metrics.write_text("".join("\t".join(r) + "\n" for r in rows))
+        out = subprocess.run(["python3", str(self.scripts / "loop-report"), "--since", "1d",
+                              "--file", str(metrics), "--now", "2026-11-29T12:00:00Z"],
+                             text=True, capture_output=True, timeout=30).stdout
+        self.assertIn("review time (reviewed runs)     1   20.0 m   20.0 m", out)
+        self.assertIn("review time (all runs)          2   25.0 m   30.0 m", out)
+        self.assertIn("merge time (merged runs)        3   40.0 m   45.0 m", out)
+        self.assertIn("merges with a review stamp: 1 of 3 (33 %)", out)
+        self.assertIn("review", out.split("Idle time per loop")[1])
+
     def test_report_on_missing_file_says_so(self):
         result = subprocess.run(["python3", str(self.scripts / "loop-report"), "--file", str(self.top / "none.tsv")],
                                 text=True, capture_output=True, timeout=30)
@@ -1141,6 +1532,10 @@ class ClaudeBuildLoopTests(BuildLoopTests):
 
 
 class ClaudeMergeLoopTests(MergeLoopTests):
+    HOST = "claude"
+
+
+class ClaudeReviewLoopTests(ReviewLoopTests):
     HOST = "claude"
 
 

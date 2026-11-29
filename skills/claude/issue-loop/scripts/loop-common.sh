@@ -18,7 +18,7 @@ BASE_BRANCH="${BASE_BRANCH:-}"            # this worktree's own branch; empty = 
 # lock path is what makes issue-loop.sh and these runners refuse each other in one worktree.
 LOG_DIR="${LOG_DIR:-./issue-loop-logs}"
 STOP_FILE="${STOP_FILE:-.issue-loop-stop}"  # touch it to stop THIS loop only
-MAX_FAILS="${MAX_FAILS:-3}"               # build: consecutive failed cycles; merge: attempts per PR before parking
+MAX_FAILS="${MAX_FAILS:-3}"               # build: consecutive failed cycles; review + merge: inconclusive runs per PR (both stages together) before parking
 NET_MAX_CYCLES="${NET_MAX_CYCLES:-6}"     # cycles in a row with GitHub unreachable → stop (~3h at 30m)
 GH_RETRIES="${GH_RETRIES:-5}"             # git fetch / gh attempts before declaring GitHub unreachable
 GH_RETRY_BASE="${GH_RETRY_BASE:-15}"      # linear backoff seed: 15s, 30s, 45s, 60s → ~2.5min
@@ -467,9 +467,10 @@ _queue_state_ok() {
 
 # returns 0 = claimed (the row on stdout), 3 = no unclaimed PR in <from-state>, other = failure
 _queue_claim_unlocked() {
-  local from="$1" to="$2" owner="$3" pick
+  local from="$1" to="$2" owner="$3" skip=" ${4:-} " pick
   _queue_release_dead_unlocked || return 1
-  pick=$(queue_lines | awk -F'\t' -v s="$from" '$7 == s && $8 == "-" { print $10 "\t" $1 "\t" $2 }' \
+  pick=$(queue_lines | awk -F'\t' -v s="$from" -v skip="$skip" \
+           '$7 == s && $8 == "-" && !index(skip, " " $2 " ") { print $10 "\t" $1 "\t" $2 }' \
            | sort -s -t$'\t' -k1,1n -k2,2 | head -1 | cut -f3)
   [ -n "$pick" ] || return 3
   _rewrite "$PR_QUEUE" "$QUEUE_NORM"' if ($2 == pr) { $7 = to; $8 = owner; $9 = from } print' \
@@ -477,11 +478,13 @@ _queue_claim_unlocked() {
   queue_lines | awk -F'\t' -v pr="$pick" '$2 == pr { print; exit }'
 }
 # Takes the PR in <from-state> with the fewest attempts, then the oldest queued_at, then file
-# order, and moves it to <to-state> for this process. Read the row with:
+# order, and moves it to <to-state> for this process. [skip-prs] (space-separated) are passed
+# over: a loop that gave a PR back this cycle (stacked, checked out elsewhere) takes the next one.
+# Read the row with:
 #   IFS=$'\t' read -r queued_at pr branch tracker tickets worktree state claimed_by claimed_from attempts
-queue_claim() {  # queue_claim <from-state> <to-state>
+queue_claim() {  # queue_claim <from-state> <to-state> [skip-prs]
   _queue_state_ok "$1" && _queue_state_ok "$2" || return 1
-  with_lock "$QUEUE_LOCK" _queue_claim_unlocked "$1" "$2" "$$@$(_clean_field "$REPO_ROOT")"
+  with_lock "$QUEUE_LOCK" _queue_claim_unlocked "$1" "$2" "$$@$(_clean_field "$REPO_ROOT")" "${3:-}"
 }
 
 # returns 0 = released, 5 = this process does not hold that PR (nothing changed)
@@ -590,8 +593,166 @@ queue_label_pr() {  # queue_label_pr <pr>   (the build loop labels its PR if do-
   gh_retry pr edit "$1" --add-label "$MERGE_QUEUE_LABEL" >/dev/null
 }
 
+# ---- taking one PR to work on (review loop and merge loop) ----
+# Discovery runs in every loop that claims, right before its claim: the review loop is busy
+# for ~20 min per PR, and a label added meanwhile must still reach an idle merge loop. It is
+# one gh call under the queue lock and changes nothing when run twice, so two callers are safe.
+# returns 0 = the queue matches GitHub, 1 = GitHub did not answer (the file stays as it is).
+# A failed write stops the loop: a queue that cannot be written cannot be claimed from safely.
+discover_or_stop() {
+  queue_discover; local rc=$?
+  [ "$rc" -eq 2 ] && stop_loop "PR QUEUE WRITE FAILED — fix $PR_QUEUE, then restart" 1
+  return "$rc"
+}
+
+# Unclaimed PRs in any of the given states (the cheap look before a cycle).
+queue_has_work() {  # queue_has_work <state>...
+  queue_lines | awk -F'\t' -v want=" $* " '$8 == "-" && index(want, " " $7 " ") { f = 1 } END { exit !f }'
+}
+
+seconds_since_queued() {  # seconds_since_queued <pr>  (empty when the line or date is unknown)
+  local at epoch
+  at=$(queue_lines | awk -F'\t' -v pr="$1" '$2 == pr { print $1; exit }')
+  [ -n "$at" ] || return 0
+  epoch=$(date -u -d "$at" +%s 2>/dev/null) || return 0
+  echo $(( $(date +%s) - epoch ))
+}
+
+# The PR this loop holds. The EXIT trap gives it back (claim_release_on_exit), so a loop that
+# stops on a usage limit or a git problem leaves the PR for the next loop at once.
+CLAIM_PR=""; CLAIM_FROM=""
+claim_drop() {  # give the held PR back to the state it was claimed from, attempts unchanged
+  [ -n "$CLAIM_PR" ] || return 0
+  queue_release "$CLAIM_PR" "$CLAIM_FROM" \
+    || warn "could not give #${CLAIM_PR} back — the next claim after this loop ends releases it"
+  CLAIM_PR=""
+}
+claim_release_on_exit() {
+  [ -n "$CLAIM_PR" ] && queue_release "$CLAIM_PR" "$CLAIM_FROM" >/dev/null 2>&1
+  CLAIM_PR=""
+  return 0
+}
+
+# Every removal from the queue goes through here, so the metrics see each one exactly once.
+dequeue() {  # dequeue <pr> <merged|closed|parked> [park-reason]
+  local pr="$1" why="$2" waited
+  waited=$(seconds_since_queued "$pr")
+  if [ "$why" = "parked" ]; then
+    queue_park "$pr" "$3" || { err "could not park #${pr} in $PR_PARKED — it stays queued"; return 1; }
+  else
+    queue_remove "$pr" || { err "could not remove #${pr} from $PR_QUEUE — it stays queued"; return 1; }
+  fi
+  [ "$pr" = "$CLAIM_PR" ] && CLAIM_PR=""
+  metric "dequeued:${why}" "#${pr}" "${waited:--}"
+}
+
+# ---- checkout ----
+# do-pr runs `gh pr checkout <#>` itself, and that fetches a branch this worktree never had,
+# so a fresh worktree is fine. What git refuses is checking out a branch ANOTHER worktree of
+# the same repository has checked out ("already used by worktree") — a build loop that stopped
+# right after its build leaves its PR branch exactly like that. So the runner checks that
+# first, then fetches the branch and switches to it before the agent starts, so the run never
+# begins on stale or missing code. All worktrees share one git store: a local branch that is
+# ahead of origin holds the review stage's commits, and it is never reset.
+# returns 0 = on the branch, 1 = fetch failed (retry later), 2 = checked out elsewhere,
+#         3 = git refused the switch (needs a human)
+checkout_pr_branch() {  # checkout_pr_branch <branch>
+  local branch="$1" other
+  other=$(git worktree list --porcelain 2>/dev/null \
+    | awk -v ref="branch refs/heads/${branch}" '/^worktree /{ wt = substr($0, 10) } $0 == ref { print wt }' \
+    | grep -vFx "$REPO_ROOT" | head -1)
+  if [ -n "$other" ]; then
+    warn "${branch} is checked out in ${other} — git will not check it out here too; leaving it queued"
+    return 2
+  fi
+  git fetch origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>>"$LOG_DIR/git.log" || {
+    warn "could not fetch ${branch} from origin — leaving it queued; see $LOG_DIR/git.log"
+    return 1
+  }
+  if git show-ref --verify --quiet "refs/heads/${branch}"; then
+    git switch "$branch" 2>>"$LOG_DIR/git.log" || { err "switch to ${branch} failed"; return 3; }
+    # Never discard: a local branch ahead of origin holds someone's commits. do-pr decides.
+    git merge --ff-only "origin/${branch}" >>"$LOG_DIR/git.log" 2>&1 \
+      || warn "local ${branch} differs from origin/${branch} — leaving it as it is for do-pr"
+  else
+    git switch -c "$branch" --track "origin/${branch}" 2>>"$LOG_DIR/git.log" \
+      || { err "could not create ${branch} from origin/${branch}"; return 3; }
+  fi
+  log "checked out ${branch} at $(git rev-parse --short HEAD)"
+  return 0
+}
+
+# do-pr leaves the worktree on the PR branch. Go back to the base branch after every run, so
+# the next stage (another worktree) can check that branch out.
+return_to_base() {
+  tree_is_clean || stop_loop "GIT STATE NEEDS A HUMAN — do-pr left uncommitted changes in this worktree" 1
+  git switch "$BASE_BRANCH" >/dev/null 2>>"$LOG_DIR/git.log" \
+    || stop_loop "GIT STATE NEEDS A HUMAN — cannot switch back to ${BASE_BRANCH}" 1
+}
+# In the EXIT trap: a loop that stops mid-run (usage limit) still frees a clean PR branch.
+# Only the owner of the worktree lock touches git: a refused start must not move the branch
+# of the loop that runs here.
+leave_pr_branch() {  # leave_pr_branch <worktree-lock>
+  [ "$(head -1 "$1" 2>/dev/null)" = "$$" ] || return 0
+  [ -n "${BASE_BRANCH:-}" ] || return 0
+  [ "$(git symbolic-ref --short -q HEAD 2>/dev/null)" = "$BASE_BRANCH" ] && return 0
+  tree_is_clean 2>/dev/null && git switch -q "$BASE_BRANCH" 2>/dev/null
+  return 0
+}
+
+# Claims the next PR this loop can work on: the states in the order given, in each the fewest
+# attempts, then the oldest. Each claim is checked on GitHub and checked out; a PR that cannot
+# run now goes back and the next one is tried. On return 0 the loop holds CLAIM_PR (claimed
+# from CLAIM_FROM) on branch CLAIM_BRANCH, with CLAIM_ATTEMPTS earlier inconclusive runs.
+# returns 0 = holding a PR, 1 = nothing can run now, 2 = a PR was merged outside the loops
+#         (main moved: sync the base branch before the next claim)
+claim_runnable() {  # claim_runnable <to-state> <from-state>...
+  local to="$1" from row rc info state head base crc skip=""
+  local queued_at pr branch tracker tickets worktree st claimed_by claimed_from attempts
+  shift
+  for from in "$@"; do
+    while :; do
+      row=$(queue_claim "$from" "$to" "$skip"); rc=$?
+      [ "$rc" -eq 3 ] && break
+      [ "$rc" -eq 0 ] || { err "could not claim a PR in $PR_QUEUE"; return 1; }
+      IFS=$'\t' read -r queued_at pr branch tracker tickets worktree st claimed_by claimed_from attempts <<< "$row"
+      CLAIM_PR="$pr"; CLAIM_FROM="$from"; skip+=" $pr"
+      if ! info=$(gh_retry pr view "$pr" --json state,headRefName,baseRefName \
+           --jq '"\(.state)\t\(.headRefName)\t\(.baseRefName)"'); then
+        warn "could not read #${pr} from GitHub — leaving it ${from}"
+        claim_drop; continue
+      fi
+      IFS=$'\t' read -r state head base <<< "$info"
+      case "$state" in
+        MERGED) ok "#${pr} is already merged (outside this loop) — removing it from the queue"
+                dequeue "$pr" merged; return 2 ;;
+        CLOSED) warn "#${pr} was closed — removing it from the queue"
+                dequeue "$pr" closed; continue ;;
+        OPEN)   ;;
+        *)      warn "#${pr} is in state '${state}' — leaving it ${from}"; claim_drop; continue ;;
+      esac
+      if [ "$head" != "$branch" ]; then
+        warn "#${pr} carries ${head}, the queue says ${branch} — parking it instead of guessing"
+        dequeue "$pr" parked "branch mismatch: PR head is ${head}, queue says ${branch}"
+        continue
+      fi
+      # A PR targeting its unmerged parent is not ready for main: leave it, take the next.
+      if [ "$base" != "$MAIN_BRANCH" ]; then
+        warn "#${pr} (${branch}) targets ${base}, not ${MAIN_BRANCH} — its parent has not merged; leaving it ${from}"
+        claim_drop; continue
+      fi
+      checkout_pr_branch "$branch"; crc=$?
+      [ "$crc" -eq 3 ] && stop_loop "GIT STATE NEEDS A HUMAN — could not check out ${branch}" 1
+      [ "$crc" -eq 0 ] || { claim_drop; continue; }
+      CLAIM_BRANCH="$branch"; CLAIM_ATTEMPTS="${attempts:-0}"
+      return 0
+    done
+  done
+  return 1
+}
+
 # One metrics line per event: time  loop  worktree  event  pr/ticket  seconds.
-# LOOP_NAME is set by each runner (build:<tracker> or merge). A failed metrics write never
+# LOOP_NAME is set by each runner (build:<tracker>, review or merge). A failed metrics write never
 # stops a loop: the numbers are for the weekly report, not for any decision the loop makes.
 metric() {  # metric <event> <ref> [seconds]
   local line
@@ -601,7 +762,8 @@ metric() {  # metric <event> <ref> [seconds]
   return 0
 }
 
-# Idle = the loop is waiting with nothing to do: no startable ticket, or no mergeable PR.
+# Idle = the loop is waiting with nothing to do: no startable ticket, a full pipeline (build),
+# or no PR to review or merge.
 IDLE_SINCE=""
 idle_begin() {
   [ -n "$IDLE_SINCE" ] && return 0

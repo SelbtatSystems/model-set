@@ -762,7 +762,9 @@ The live tree `~/model-set` must hold the split runners first (the branch merged
 
 Sven does the steps; you prepare each one and give the commands. The live tree must hold the
 phase-2 scripts and skills first (model-set branches `feature/phase2-step1` and
-`feature/phase2-step2` merged). The `merge-queue` label is created by the first loop that starts.
+`feature/phase2-step2` merged). Create the `merge-queue` label before that merge: the new
+`do-issue` adds it to every PR at once (each split runner also creates it at start). The exact ordered commands, a check after each and the rollback are in
+`~/Projects/loop-manager-notes/phase2-cutover.md` (with model-set branch `feature/phase2-step3`).
 
 1. **Free wt4:** no session there, on `chore/wt4-loop-base`, clean, fast-forwarded, DB current,
    Docker up (the restart checks).

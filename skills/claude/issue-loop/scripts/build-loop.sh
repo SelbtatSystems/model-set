@@ -503,6 +503,14 @@ while :; do
       0) fails=0
          check_stop
          if [ "$BUILD_WAIT_MINUTES" -gt 0 ]; then
+           # Leave the PR branch before the wait: git refuses to check out a branch that
+           # another worktree holds, so the merge loop could not take this PR until the wait ends.
+           if tree_is_clean; then
+             git switch -q "$BASE_BRANCH" 2>>"$LOG_DIR/git.log" \
+               || warn "could not switch back to $BASE_BRANCH — the merge loop may skip this PR until the next cycle"
+           else
+             warn "uncommitted changes after the build — staying on $(git branch --show-current); the merge loop skips this PR until the next cycle"
+           fi
            banner "CYCLE $cycle DONE — waiting ${BUILD_WAIT_MINUTES}m so the merge loop keeps up"
            countdown $((BUILD_WAIT_MINUTES*60)) "until cycle $((cycle+1))"
          else

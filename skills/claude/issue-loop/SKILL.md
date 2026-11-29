@@ -66,11 +66,11 @@ both current base and head SHAs; it never assumes a previous review passed.
 `to-issues` publishes every set with a final **QA — full implementation review** ticket, blocked by
 all the others, so it runs last. It drives the finished feature in the browser, checks every
 acceptance criterion of every ticket in the folder, fixes in its PR what a recorded decision or a
-best practice settles, files no tickets, and writes its **implementation report** into its own
+best practice settles, files the strong follow-ups (architecture, syntax errors, bugs) as tickets in the folder, and writes its **implementation report** into its own
 Comments; the QA ticket stays `ready-for-human`, so `NEEDS-HUMAN.md` lists it.
 
-The loop needs no special handling for that: once the QA ticket leaves `ready-for-agent`, nothing
-is left to build, so the loop merges its PR and stops — leaving the report and any open decisions
+The loop needs no special handling for that: once the QA ticket leaves `ready-for-agent`, the loop
+builds the follow-up tickets QA filed (no QA ticket of their own), merges their PRs and stops — leaving the report and any open decisions
 listed in `NEEDS-HUMAN.md`.
 
 Run one loop per worktree (each has its own Docker stack + DB). Safe next to the docs loop:

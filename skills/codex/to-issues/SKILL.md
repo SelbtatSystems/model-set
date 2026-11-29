@@ -104,13 +104,34 @@ Every published set ends with one more issue: **QA — full implementation revie
 `**Triage:** ready-for-agent`, and **blocked by every other issue in the set** so it can only run
 once the feature is built. Its *What to build* is the same each time:
 
-> Drive the finished feature end-to-end in the browser as a real user would, then verify the
-> PRD's user stories against the running app at every display size. Handle each finding through
-> the tracker's *Filing gate*: fix in this PR what a recorded decision or a best practice settles.
-> **File no tickets.** Write one **implementation report** in this issue's `## Comments`: what
-> shipped, what each story was checked against, each defect left (component, measured fact, why it
-> was not fixed here), and each open question with its options and a recommendation. At close, set
-> this issue `ready-for-human`, not `done`: the report is how the open points are surfaced, and the
-> owner closes it.
+> You are the QA coordinator. Run these three reviews — as parallel subagents where the runtime
+> offers them, else one after the other — each with the PRD, this tracker's tickets and the merged
+> PRs of the set, then act on their reports (the Claude twin names the models: Fable high, Opus
+> high, Sonnet):
+>
+> 1. **Architecture and defects.** It runs `$improve-codebase-architecture` on the code this ticket line built:
+>    step 1 (*Explore*) only, autonomous — no HTML report, no `xdg-open`, no questions, no grilling.
+>    It files each **strong, worthwhile** finding as a follow-up ticket in this tracker: a
+>    deepening opportunity with a clear payoff, a syntax or type error, or a bug. Each ticket is
+>    `ready-for-agent` when the tracker's *Filing gate* settles it (else `ready-for-human`), with
+>    the measured fact and `file:line`, and `**Blocked by:** None`. Before filing it joins an open
+>    ticket on the same component. Not filed: taste, naming, speculative refactors, anything a
+>    recorded ADR rejects. It returns the list of tickets it filed.
+> 2. **Acceptance criteria.** It checks every acceptance box
+>    of every ticket in the set against the running app and the code: met, not met (measured fact),
+>    or not checkable (why). It changes nothing.
+> 3. **Frontend flow.** It drives the PRD's user stories end-to-end
+>    in the browser as a real user would, at every display size, and reports where the flow is not
+>    coherent: dead ends, wrong order, missing states, text that contradicts another screen.
+>    Skip it when the set has no user interface, and say so.
+>
+> Handle every finding of helpers 2 and 3 through the tracker's *Filing gate*: fix in this PR what
+> a recorded decision or a best practice settles, file a follow-up ticket for what lies outside
+> this PR. Write one **implementation report** in this issue's `## Comments`: what shipped, what
+> each story and box was checked against, the follow-up tickets filed (by whom), each defect left
+> (component, measured fact, why it was not fixed here), and each open question with its options
+> and a recommendation. At close, set this issue `ready-for-human`, not `done`: the report is how
+> the open points are surfaced, and the owner closes it.
 
-The QA slice files no tickets, so the loop ends after it.
+Follow-up tickets that QA files are built by the loop like any other ticket. They get **no QA
+ticket of their own**, and QA does not run again on them, so the line ends after its follow-ups.

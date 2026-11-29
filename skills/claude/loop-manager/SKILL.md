@@ -656,7 +656,7 @@ build loop stores it in the queue's `tracker` column and matches its own PRs by 
 ```bash
 # build loop — wt1 or wt2, one tracker each
 cd /home/sven/Projects/agcore-wt1
-MAIN_MODEL=opus MAIN_EFFORT=high CYCLE_MINUTES=30 \
+MAIN_MODEL=opus MAIN_EFFORT=high CYCLE_MINUTES=10 \
   ~/.claude/skills/issue-loop/scripts/build-loop.sh \
   memory/AgCore/planning/issues/<feature-slug>
 

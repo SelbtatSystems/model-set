@@ -198,7 +198,7 @@ review loop and the merge loop take labelled PRs in order. Do not merge it
 yourself.
 
 ```bash
-gh pr edit <#> --add-label merge-queue
+gh api -X POST "repos/{owner}/{repo}/issues/<#>/labels" -f "labels[]=merge-queue"
 ```
 
 Leave the label off only when one of these holds — those pipelines merge their
@@ -222,7 +222,7 @@ When the owner answers `merge`:
    (empty = not queued yet; a line with no 7th column = `queued`). `reviewing`
    or `merging` → a loop already holds it and will merge it: say so and stop.
    Leave the label on.
-2. Remove the label: `gh pr edit <#> --remove-label merge-queue`. Read the queue
+2. Remove the label: `gh api -X DELETE "repos/{owner}/{repo}/issues/<#>/labels/merge-queue"`. Read the queue
    state again. If a loop claimed it in between, put the label back, say so and
    stop.
 3. Run `$do-pr auto #<#>` in a fresh agent session if this host supports one,

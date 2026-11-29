@@ -69,6 +69,18 @@ if name == "gh":
         state.setdefault("labels", []).append(args[2])
         save()
         sys.exit(0)
+    if args[:3] == ["api", "-X", "POST"] and args[3].endswith("/labels"):
+        if state.get("label_fail", 0) > 0:      # GitHub does not answer this many label calls
+            state["label_fail"] -= 1
+            save()
+            sys.exit(1)
+        target = next(p for p in state["prs"] if p["number"] == int(args[3].split("/")[-2]))
+        labels = target.setdefault("labels", [])
+        label = args[args.index("-f") + 1].split("=", 1)[1]
+        if label not in labels:
+            labels.append(label)
+        save()
+        sys.exit(0)
     if args[:2] == ["pr", "edit"]:
         if state.get("label_fail", 0) > 0:      # GitHub does not answer this many label calls
             state["label_fail"] -= 1
@@ -247,6 +259,10 @@ exit 0
 '''
 
 
+def label_call(pr):
+    return ["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{pr}/labels", "-f", "labels[]=merge-queue"]
+
+
 class LoopHarness:
     HOST = "codex"
     LABELS = ()        # labels self.pr() gives a PR by default (the review/merge tests: merge-queue)
@@ -421,7 +437,7 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         # the label is the entry signal: the runner adds it before it appends the row
         self.assertEqual([p.get("labels") for p in self.mock_state()["prs"] if p["number"] in (10, 11)],
                          [["merge-queue"], ["merge-queue"]])
-        self.assertIn(["pr", "edit", "10", "--add-label", "merge-queue"], self.gh)
+        self.assertIn(label_call(10), self.gh)
         self.assertEqual(self.mock_state()["labels"], ["merge-queue"])   # created once at the start
         self.assertEqual(self.git(self.wt1, "branch", "--show-current"), "chore/wt1-base", self.output)
         queue = self.rows("pr-queue.tsv")
@@ -695,7 +711,7 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=2), 0, self.output)
         self.assertIn("could not add the merge-queue label to #10 — trying again every cycle", self.output)
         self.assertEqual(next(p for p in self.mock_state()["prs"] if p["number"] == 10).get("labels"), ["merge-queue"], self.output)
-        self.assertEqual(self.gh.count(["pr", "edit", "10", "--add-label", "merge-queue"]), 3, self.gh)
+        self.assertEqual(self.gh.count(label_call(10)), 3, self.gh)
         self.assertEqual((self.wt1 / "issue-loop-logs" / "label-pending").read_text(), "")
         self.assertEqual([(r[1], r[3]) for r in self.rows("pr-queue.tsv")], [("10", "tracker")])
         self.assertEqual([r[3] for r in self.metrics()].count("queued"), 1)
@@ -707,7 +723,7 @@ class BuildLoopTests(LoopHarness, unittest.TestCase):
         self.state["merge_on_wait"] = [10]   # #10 merges on GitHub before the next cycle
         self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=2), 0, self.output)
         self.assertIn("#10 is MERGED — its label is no longer needed", self.output)
-        self.assertEqual(self.gh.count(["pr", "edit", "10", "--add-label", "merge-queue"]), 2, self.gh)
+        self.assertEqual(self.gh.count(label_call(10)), 2, self.gh)
         self.assertEqual((self.wt1 / "issue-loop-logs" / "label-pending").read_text(), "")
         self.assertEqual([c["phase"] for c in self.agents], ["build", "build"], self.output)
 

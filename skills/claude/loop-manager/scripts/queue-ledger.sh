@@ -21,7 +21,7 @@ while IFS= read -r b; do
       && mv -f "$q" "$S/pr-queue.tsv"
   ) 9>>"$S/.pr-queue.lock" && metric_queued "$T" "$W" "$pr" && echo "queued #$pr $b"
   # Phase 2: discovery drops an unlabelled row, so the queued PR needs the label too.
-  gh pr edit "$pr" --add-label merge-queue >/dev/null </dev/null \
+  gh api -X POST "repos/{owner}/{repo}/issues/$pr/labels" -f "labels[]=merge-queue" >/dev/null </dev/null \
     || echo "could not add the merge-queue label to #$pr — add it by hand, or discovery drops the row"
 done < "$L"
 cat "$S/pr-queue.tsv"

@@ -13,7 +13,7 @@ pr=${1:?usage: requeue-parked.sh <pr>}
   p=$(mktemp "$S/.pr-parked.tsv.XXXXXX") && awk -F'\t' -v pr="$pr" '$2 != pr' "$S/pr-parked.tsv" > "$p" && mv -f "$p" "$S/pr-parked.tsv"
   echo "re-queued: $line"
 ) 9>>"$S/.pr-queue.lock" || exit 1
-gh pr edit "$pr" --add-label merge-queue >/dev/null </dev/null \
+gh api -X POST "repos/{owner}/{repo}/issues/$pr/labels" -f "labels[]=merge-queue" >/dev/null </dev/null \
   || echo "could not add the merge-queue label to #$pr — add it by hand, or discovery drops the row"
 row=$(awk -F'\t' -v pr="$pr" '$2 == pr { print; exit }' "$S/pr-queue.tsv")
 metric_queued "$(cut -f4 <<< "$row")" "$(cut -f6 <<< "$row")" "$pr"

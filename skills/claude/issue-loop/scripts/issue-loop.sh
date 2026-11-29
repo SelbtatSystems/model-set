@@ -870,6 +870,9 @@ run_build() {
   # and lets follow-up issues filed by QA be picked up on later cycles.
   run_claude "$MAIN_MODEL" "$MAIN_CONFIG_DIR" "$MAIN_EFFORT" "$logfile" \
     "/do-issue Work ${TRACKER_DIR} — that folder ONLY, ignore every other tracker. \
+Its tickets are ${TRACKER_DIR}/issues/NN-*.md; list them with \
+rg -H -m3 '^\\*\\*(Triage|Priority|Blocked by):' ${TRACKER_DIR}/issues/ . Run every git command from the \
+worktree root (git -C <worktree> when your cwd is elsewhere). \
 Pick the ticket yourself: a ready-for-agent ticket with a '**Priority:** next' line whose '**Blocked by:**' \
 entries are all done comes first (the lowest-numbered of them); otherwise the lowest-numbered \
 ready-for-agent ticket whose '**Blocked by:**' \

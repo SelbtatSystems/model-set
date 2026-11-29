@@ -351,7 +351,7 @@ These are library functions in `loop-common.sh`; the build, review and merge loo
 use them.
 
 **The label is the one entry signal.** Any agent adds `merge-queue` to its PR
-when the PR is complete (`gh pr edit <N> --add-label merge-queue`). `queue_discover`
+when the PR is complete (`gh api -X POST "repos/{owner}/{repo}/issues/<N>/labels" -f "labels[]=merge-queue"`; not `gh pr edit --add-label`, which fails on gh 2.46). `queue_discover`
 lists the open PRs with the label in one `gh pr list` call, queues each new one as
 `queued` (`queued_at` = the time a loop first saw the label), and removes every
 unclaimed row whose PR is no longer open with the label — merged, closed, or the

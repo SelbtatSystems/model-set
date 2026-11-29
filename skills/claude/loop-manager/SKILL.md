@@ -522,7 +522,7 @@ starts now`, `MERGE CYCLE N DONE — next PR starts now`, `MERGE CYCLE N DONE �
 | `the review stamp <sha> of #N is not in the history of <branch> — the full do-pr runs` | The branch was rewritten after the review (force push). The stamp is dropped. | None. |
 | `#N is reviewed but has no stamp — the full do-pr runs` | A hand edit, or a stamp write that failed. | None. |
 | `the stamp of #N names <sha>, which is not on <branch>` | The review agent stamped a wrong commit. Counted inconclusive. | None, unless it repeats: read the review log. |
-| `discovery: #N is no longer open with the merge-queue label — removed` | Merged, closed, or the label was taken off (Sven's `merge`). | None. If the label went missing by mistake, add it back: `gh pr edit N --add-label merge-queue`. |
+| `discovery: #N is no longer open with the merge-queue label — removed` | Merged, closed, or the label was taken off (Sven's `merge`). | None. If the label went missing by mistake, add it back: `gh api -X POST "repos/{owner}/{repo}/issues/N/labels" -f "labels[]=merge-queue"`. |
 | `could not add the merge-queue label to #N` | The build loop could not label its PR; discovery will drop the row. | Add the label by hand (command in the warning). |
 | `PR #N is parked — not re-queuing it` | A build loop met its own parked PR. | A person decides; re-queue with the recipe. |
 | `no queued PR can be merged right now` / `… reviewed right now` | Every candidate PR is stacked, checked out elsewhere, or GitHub is silent. | Look at the warnings above it. |

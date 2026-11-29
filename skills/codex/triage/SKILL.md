@@ -33,6 +33,13 @@ Five **state** roles:
 - `ready-for-human` — needs human implementation
 - `wontfix` — will not be actioned
 
+Two states that **triage does not set** — the skills that ship the work set them:
+
+- `in-review` — built, its PR is open and has not merged. `do-issue` sets it when it opens the PR. It is between `ready-for-agent` and `done`: **not startable and not done**. A ticket blocked by an `in-review` ticket waits; every other startable ticket still builds.
+- `done` — its PR merged. The agent that merges the PR (`do-pr`) sets it, replacing `in-review`.
+
+Leave both alone while triaging. Do not move an `in-review` ticket back to `ready-for-agent` (its PR exists) or forward to `done` (only the merge does that). The one exception stays the *already implemented* outcome below.
+
 Every triaged issue should carry exactly one category role and one state role. If state roles conflict, flag it and ask the maintainer before doing anything else.
 
 These are canonical role names — the actual label strings used in the issue tracker may differ. The mapping should have been provided to you — if not, stop and ask the user for it; do not guess.

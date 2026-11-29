@@ -1,11 +1,11 @@
 ---
 name: do-issue
-description: Execute one ready-for-agent ticket end-to-end to done. Use when the user wants to work the next ticket from the issue tracker, or build a specific ticket they name. The executor end of the to-prd → to-issues → triage pipeline.
+description: Execute one ready-for-agent ticket end-to-end to a draft PR in the merge queue (the agent that merges it marks it done). Use when the user wants to work the next ticket from the issue tracker, or build a specific ticket they name. The executor end of the to-prd → to-issues → triage pipeline.
 ---
 
 # Do Issue
 
-Build one `ready-for-agent` ticket to done — the executor end of `to-prd` → `to-issues` → `triage`. **One ticket per run**, the same lifecycle every time. End the run only at step 7 *done* or an explicit stop condition (non-AFK ticket, open blocker, `<<<NO_OPEN_ISSUES>>>`, or a person-only decision handed back per step 2) — a failed gate means fix and re-run, not stop.
+Build one `ready-for-agent` ticket to an open PR in review — the executor end of `to-prd` → `to-issues` → `triage`. **One ticket per run**, the same lifecycle every time. The ticket ends at `in-review`; the agent that merges its PR sets `done`. End the run only at step 8 *done* or an explicit stop condition (non-AFK ticket, open blocker, `<<<NO_OPEN_ISSUES>>>`, or a person-only decision handed back per step 2) — a failed gate means fix and re-run, not stop.
 
 > **Never end the run while work is in flight.** A backgrounded test run, a rebuilding
 > container, a CI job, a delegated sub-agent — none of these is a place to stop and report
@@ -44,7 +44,7 @@ The tracker spec — where tickets live, the issue file format, the find-work co
 
 ### 1. Select the ticket
 
-If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue and take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it.
+If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue and take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it. A blocker at `in-review` is **not** done: its PR is open and has not merged, so its code is not on `main`. Skip that ticket and take the next startable one.
 
 Stop and surface to the user — build nothing — if the ticket is not AFK (`**Triage:** ready-for-human`) or a blocker is still open. If **nothing qualifies** (no `ready-for-agent` ticket with all blockers satisfied), print exactly `<<<NO_OPEN_ISSUES>>>` and stop — nothing else (an autonomous merge loop reads this token to know the backlog is empty).
 
@@ -122,7 +122,7 @@ If it reports `BEHIND`, sync before running the gate — and re-run the gate aft
 
 After syncing, rebuild and restart the affected Docker services before testing — the containers are still serving pre-merge code.
 
-Discover the repo's quality gate first (`cat package.json`, `ls .github/workflows`), then run it — typecheck · lint · test · build. Check **each acceptance criterion by executing the actual check** (`agent-browser`, `design-review`, a query, a request, a test run) — never by inspecting code or diffs. A criterion you cannot execute stays unchecked: report it as such, do not claim it.
+Discover the repo's quality gate first (`cat package.json`, `ls .github/workflows`), then run the full local check — typecheck · lint · unit tests · build · the E2E specs the change affects. Note the commit SHA it ran on and the commands: the PR body records them (step 6), and the review stage trusts them instead of running the full suite again. Check **each acceptance criterion by executing the actual check** (`agent-browser`, `design-review`, a query, a request, a test run) — never by inspecting code or diffs. A criterion you cannot execute stays unchecked: report it as such, do not claim it.
 
 If this ticket adds a DB migration, apply it to **the current worktree's own database** before testing — each worktree runs a separate DB volume, so tests and runtime exercise that stack, not main's.
 
@@ -139,10 +139,12 @@ gh pr create --draft --base main   # use --base <slice-branch> only for a stacke
 ```
 
 Keep the PR in draft throughout review and fixes. The repository runs Static and
-Build on drafts and defers its full test/E2E jobs until the PR is ready. Wait for
-the checks that run on the draft; do not mark it ready to trigger the deferred
-jobs. `$do-pr` owns that transition after review and fixes, followed by full CI
-and merge. A draft does not replace the full local gate before PR creation.
+Build on drafts and defers its full test/E2E jobs until the PR is ready. Do not
+mark it ready, and **do not wait for GitHub CI on the draft**: the full local
+check in step 5 is the gate. `$do-pr` owns the ready transition after review and
+fixes, followed by one full CI run and the merge (wt1 waited ~52 min on the draft
+of #3185 for checks the merge stage runs again). A draft does not replace the
+full local gate before PR creation.
 
 Write the PR body with exactly these three sections, in the glossary's words:
 
@@ -155,6 +157,8 @@ diff sketch only when the change has structure worth showing.>
 Ticket: <path to the ticket file>
 
 ## Evidence
+
+Local checks green at <sha>: <each command you ran in step 5>
 
 - **Before:** <failing test run, output, or screenshot>
   **After:** <passing test run, output, or screenshot>
@@ -170,26 +174,61 @@ Ticket: <path to the ticket file>
 
 Rules for the sections:
 
-1. Evidence: name the exact test that failed before and passes after, with its command, or show the output. Add a screenshot when the change is visual and you have one.
-2. Door: write `two-way` when a revert and redeploy undo the change completely. Write `one-way` for a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, or a contract other code now depends on.
-3. Blast radius: name who or what breaks if it goes wrong (one screen, one app, every tenant, payroll). `$do-pr` reads this section and may only raise its risk tier from it.
-
-After the draft checks pass, check for a conflict with `main`, which moved
-while CI ran: `gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus`.
-`UNKNOWN` means GitHub is still computing: ask again after 10 s, up to 6 times.
-`DIRTY` (conflict) or `BEHIND` → merge `origin/main` into the branch (never
-rebase a pushed branch), resolve, re-run step 5's gate on the changed paths,
-push, and wait for the draft checks again.
+1. Local checks green at: the commit SHA of step 5's full local check and its commands. The review stage runs only lint, typecheck and the tests of the files it changes, because of this line; leave it out and it runs your tests again.
+2. Evidence: name the exact test that failed before and passes after, with its command, or show the output. Add a screenshot when the change is visual and you have one.
+3. Door: write `two-way` when a revert and redeploy undo the change completely. Write `one-way` for a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, or a contract other code now depends on.
+4. Blast radius: name who or what breaks if it goes wrong (one screen, one app, every tenant, payroll). `$do-pr` reads this section and may only raise its risk tier from it.
 
 ✓ **Done when:** local CI passed, the PR exists as a draft, names the ticket and
-has all three body sections, its applicable draft checks passed, and it does not
-conflict with `main`. Full remote CI belongs to `$do-pr`.
+has all three body sections, including `Local checks green at <sha>`. Remote CI,
+conflicts with `main` and the ready transition belong to `$do-pr`.
 
 ### 7. Close the loop in the tracker
 
-In the ticket file: flip `**Triage:**` to `done` and append a dated `## Comments` line linking the PR. **Never modify the parent PRD.** Then name the tickets this unblocks and stop — the next run takes the next ticket. (Write the tracker file only; do not commit it or run its scripts if the tracker lives in an externally-managed store — follow the repo's tracker config.)
+In the ticket file: flip `**Triage:**` to `in-review` and append a dated `## Comments` line linking the PR. **Never modify the parent PRD.** Not `done`: a ticket is done only after its PR merged, and the agent that merges it (`$do-pr`) sets `done`. Until then the loops do not build a ticket it blocks. Then name the tickets this unblocks once it merges, and go on to step 8 — the next run takes the next ticket. (Write the tracker file only; do not commit it or run its scripts if the tracker lives in an externally-managed store — follow the repo's tracker config.)
 
-✓ **Done when:** the ticket's `**Triage:**` reads `done` and a `## Comments` entry links the PR.
+✓ **Done when:** the ticket's `**Triage:**` reads `in-review` and a `## Comments` entry links the PR.
+
+### 8. Hand the PR to the merge queue
+
+Add the label `merge-queue`. It is the one signal that the PR is complete: the
+review loop and the merge loop take labelled PRs in order. Do not merge it
+yourself.
+
+```bash
+gh pr edit <#> --add-label merge-queue
+```
+
+Leave the label off only when one of these holds — those pipelines merge their
+own PRs:
+
+1. Your instructions say your loop merges its own PR (`issue-loop.sh` and the
+   maintenance loop say so).
+2. The branch is on another pipeline's lane: `admin-panel/` (admin loop) or
+   `documentation/` (docs loop).
+
+**Offer the owner an immediate merge — interactive sessions only, never in a
+loop run.** After the change summary, below *Concerns*, end your answer with
+this line:
+
+> Should I merge this myself? Say `merge`.
+
+When the owner answers `merge`:
+
+1. Read the PR's queue state:
+   `awk -F'\t' -v pr=<#> '$2 == pr { print $7 }' ~/.local/state/agcore/pr-queue.tsv`
+   (empty = not queued yet; a line with no 7th column = `queued`). `reviewing`
+   or `merging` → a loop already holds it and will merge it: say so and stop.
+   Leave the label on.
+2. Remove the label: `gh pr edit <#> --remove-label merge-queue`. Read the queue
+   state again. If a loop claimed it in between, put the label back, say so and
+   stop.
+3. Run `$do-pr auto #<#>` in a fresh agent session if this host supports one,
+   else in this session. Wait for it and report its sentinel (`MERGED` or
+   `MERGE_BLOCKED` with the reason).
+
+✓ **Done when:** the PR carries `merge-queue` (or one of the exceptions holds),
+and an interactive answer ends with the merge offer.
 
 ## Bounded delegation
 

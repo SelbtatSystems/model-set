@@ -1,11 +1,11 @@
 ---
 name: do-issue
-description: Execute one ready-for-agent ticket end-to-end to done. Use when the user wants to work the next ticket from the issue tracker, or build a specific ticket they name. The executor end of the to-prd → to-issues → triage pipeline.
+description: Execute one ready-for-agent ticket end-to-end to a draft PR in the merge queue (the agent that merges it marks it done). Use when the user wants to work the next ticket from the issue tracker, or build a specific ticket they name. The executor end of the to-prd → to-issues → triage pipeline.
 ---
 
 # Do Issue
 
-Build one `ready-for-agent` ticket to done — the executor end of `to-prd` → `to-issues` → `triage`. **One ticket per run**, the same lifecycle every time. End the run only at step 7 *done* or an explicit stop condition (non-AFK ticket, open blocker, `<<<NO_OPEN_ISSUES>>>`, or a decision only a person can make — which you hand back per step 2's *Stopping on a decision*) — a failed gate means fix and re-run, not stop.
+Build one `ready-for-agent` ticket to an open PR in review — the executor end of `to-prd` → `to-issues` → `triage`. **One ticket per run**, the same lifecycle every time. The ticket ends at `in-review`; the agent that merges its PR sets `done`. End the run only at step 8 *done* or an explicit stop condition (non-AFK ticket, open blocker, `<<<NO_OPEN_ISSUES>>>`, or a decision only a person can make — which you hand back per step 2's *Stopping on a decision*) — a failed gate means fix and re-run, not stop.
 
 ## Never end with work in flight
 
@@ -35,7 +35,7 @@ The tracker spec — where tickets live, the issue file format, the find-work co
 
 ### 1. Select the ticket
 
-If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue and take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it.
+If the user named a ticket, use it. Otherwise grep the `ready-for-agent` queue and take the **lowest-numbered `NN-*.md`** whose `**Blocked by:**` is `None` or a ticket already marked `done`. The PRD is not a ticket — skip it. A blocker at `in-review` is **not** done: its PR is open and has not merged, so its code is not on `main`. Skip that ticket and take the next startable one.
 
 Stop and surface to the user — build nothing — if the ticket is not AFK (`**Triage:** ready-for-human`) or a blocker is still open. If **nothing qualifies** (no `ready-for-agent` ticket with all blockers satisfied), print exactly `<<<NO_OPEN_ISSUES>>>` and stop — nothing else (an autonomous merge loop reads this token to know the backlog is empty).
 
@@ -113,7 +113,7 @@ If it reports `BEHIND`, sync before running the gate — and re-run the gate aft
 
 After syncing, rebuild and restart the affected Docker services before testing — the containers are still serving pre-merge code.
 
-Discover the repo's quality gate first (`cat package.json`, `ls .github/workflows`), then run it — typecheck · lint · test · build. Check **each acceptance criterion by executing the actual check** (a `browser-check` or `frontend-review` helper for UI, a query, a request, a test run) — never by inspecting code or diffs. A criterion you cannot execute stays unchecked: report it as such, do not claim it.
+Discover the repo's quality gate first (`cat package.json`, `ls .github/workflows`), then run the full local check — typecheck · lint · unit tests · build · the E2E specs the change affects. Note the commit SHA it ran on and the commands: the PR body records them (step 6), and the review stage trusts them instead of running the full suite again. Check **each acceptance criterion by executing the actual check** (a `browser-check` or `frontend-review` helper for UI, a query, a request, a test run) — never by inspecting code or diffs. A criterion you cannot execute stays unchecked: report it as such, do not claim it.
 
 If this ticket adds a DB migration, apply it to **the current worktree's own database** before testing — each worktree runs a separate DB volume, so tests and runtime exercise that stack, not main's.
 
@@ -144,6 +144,8 @@ Ticket: <path to the ticket file>
 
 ## Evidence
 
+Local checks green at <sha>: <each command you ran in step 5>
+
 - **Before:** <failing test run, output, or screenshot>
   **After:** <passing test run, output, or screenshot>
 - <each acceptance criterion> — <the check you ran in step 5, and its result>
@@ -156,26 +158,42 @@ Ticket: <path to the ticket file>
 <optional: what could break, and for whom>
 ```
 
+- **Local checks green at** — the commit SHA of step 5's full local check and its commands. The review stage runs only lint, typecheck and the tests of the files it changes, because of this line; leave it out and it runs your tests again.
 - **Evidence** — show the exact test that failed before and passes after (its name and command), or the output; a screenshot when the change is visual and you have one.
 - **Door** — two-way when a revert and redeploy undo it completely; one-way when they cannot: a migration that drops or rewrites data, a message or email already sent, a side effect in an external system, a contract other code now depends on.
 - **Blast radius** — who or what breaks if it goes wrong: one screen, one app, every tenant, payroll. `do-pr` reads this section and may only raise its risk tier from it.
 
-**Wait for the draft checks** (Static, Build, and the jobs a draft runs) with `ci-waiter`. A red draft check is yours to fix now, not the merge agent's.
+**Do not wait for GitHub CI on the draft.** Your full local check in step 5 is the gate; the merge stage merges `main`, fixes conflicts on the spot, marks the PR ready and waits for the full CI run once (wt1 waited ~52 min on the draft of #3185 for checks the merge stage runs again).
 
-**After the draft checks are green, check for a conflict with `main`.** `main` moved while CI ran; a conflict found now costs you a few minutes, found by `/do-pr` it costs a second review. `UNKNOWN` means GitHub is still computing, so ask again:
-
-```bash
-for i in 1 2 3 4 5 6; do s=$(gh pr view <#> --json mergeStateStatus --jq .mergeStateStatus); [ "$s" != UNKNOWN ] && break; sleep 10; done; echo "$s"
-```
-
-`DIRTY` (conflict) or `BEHIND` → merge `origin/main` into the branch (never rebase a pushed branch), resolve, re-run step 5's gate on the changed paths, push, and wait for the draft checks again.
-
-✓ **Done when:** the PR exists, names the ticket, its body has all three sections, its draft checks are green, and it does not conflict with `main`.
+✓ **Done when:** the draft PR exists, names the ticket, and its body has all three sections, including `Local checks green at <sha>`.
 
 ### 7. Close the loop in the tracker
 
-In the ticket file: **tick each `## Acceptance criteria` box you confirmed in step 5** (`- [ ]` → `- [x]`), flip `**Triage:**` to `done`, and append a dated `## Comments` line linking the PR. **Never modify the parent PRD.** Then name the tickets this unblocks and stop — the next run takes the next ticket. (Write the tracker file only; do not commit it or run its scripts if the tracker lives in an externally-managed store — follow the repo's tracker config.)
+In the ticket file: **tick each `## Acceptance criteria` box you confirmed in step 5** (`- [ ]` → `- [x]`), flip `**Triage:**` to `in-review`, and append a dated `## Comments` line linking the PR. **Never modify the parent PRD.** Not `done`: a ticket is done only after its PR merged, and the agent that merges it (`/do-pr`) sets `done`. Until then the loops do not build a ticket it blocks. Then name the tickets this unblocks once it merges, and go on to step 8 — the next run takes the next ticket. (Write the tracker file only; do not commit it or run its scripts if the tracker lives in an externally-managed store — follow the repo's tracker config.)
 
-**The ticket file is the record, not the PR body.** Step 5 says a criterion you could not execute stays unchecked — that only means something if this step writes the checked ones back. A ticket closed `done` with every box still `[ ]` reads, months later, as work nobody verified; the proof lives in a PR body no one will reopen. Tick only what you actually executed. Any box still `[ ]` at close gets a `## Comments` line saying which one and why.
+**The ticket file is the record, not the PR body.** Step 5 says a criterion you could not execute stays unchecked — that only means something if this step writes the checked ones back. A ticket closed with every box still `[ ]` reads, months later, as work nobody verified; the proof lives in a PR body no one will reopen. Tick only what you actually executed. Any box still `[ ]` at close gets a `## Comments` line saying which one and why.
 
-✓ **Done when:** the ticket's `**Triage:**` reads `done`, every verified acceptance criterion is `- [x]`, any unverified one is named in `## Comments`, and a `## Comments` entry links the PR.
+✓ **Done when:** the ticket's `**Triage:**` reads `in-review`, every verified acceptance criterion is `- [x]`, any unverified one is named in `## Comments`, and a `## Comments` entry links the PR.
+
+### 8. Hand the PR to the merge queue
+
+**Add the label `merge-queue`** — the one signal that the PR is complete. The review loop and the merge loop take labelled PRs in order; you do not merge it yourself.
+
+```bash
+gh pr edit <#> --add-label merge-queue
+```
+
+Leave the label off only when one of these holds — those pipelines merge their own PRs:
+- your instructions say your loop merges its own PR (`issue-loop.sh` and the maintenance loop say so);
+- the branch is on another pipeline's lane: `admin-panel/` (admin loop) or `documentation/` (docs loop).
+
+**Offer the owner an immediate merge — interactive sessions only, never in a loop run.** After the change summary, below *Concerns*, end your answer with this line:
+
+> Should I merge this myself? Say `merge`.
+
+When the owner answers `merge`:
+1. Read the PR's queue state: `awk -F'\t' -v pr=<#> '$2 == pr { print $7 }' ~/.local/state/agcore/pr-queue.tsv` (empty = not queued yet; a line with no 7th column = `queued`). `reviewing` or `merging` → a loop already holds it and will merge it: say so and stop. Leave the label on.
+2. Remove the label: `gh pr edit <#> --remove-label merge-queue`. Read the queue state again; if a loop claimed it in between, put the label back, say so and stop.
+3. Start one subagent in the foreground that runs `/do-pr auto #<#>` in this worktree, wait for it, and report its sentinel (`MERGED` or `MERGE_BLOCKED` with the reason).
+
+✓ **Done when:** the PR carries `merge-queue` (or one of the exceptions holds), and an interactive answer ends with the merge offer.

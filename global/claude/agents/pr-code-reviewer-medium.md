@@ -23,6 +23,12 @@ production path and its relevant callers, tests, and old behaviour. Cover:
 
 - Incorrect outputs, lost or duplicate writes, removed guards, failure cleanup,
   transaction boundaries, retries, races, date handling, and API compatibility.
+- **Gates fail closed.** For each guard, check, parser, scanner or test filter the
+  diff adds or changes (code that decides what may pass), ask: what does it answer
+  when its parser misreads the input, its read fails or times out, its tool is
+  missing, or the state changes after the read? "Pass" is a finding, also when no
+  input of today triggers it: build the input that would (#3218, #3199, #3216).
+  Agreement with today's files is not evidence for tomorrow's.
 - Frontend state, event lifecycles, error/empty paths, and caller/server contracts.
 - Every acceptance criterion: implemented and supported by tests, partial,
   missing, or requiring the parent's runtime verification.

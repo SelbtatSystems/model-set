@@ -613,6 +613,43 @@ queue_label_pr() {  # queue_label_pr <pr>   (the build loop labels its PR if do-
   gh_retry api -X POST "repos/{owner}/{repo}/issues/$1/labels" -f "labels[]=$MERGE_QUEUE_LABEL" >/dev/null
 }
 
+# ---- adoption: Dependabot PRs enter the queue like every other PR ----
+# Dependabot opens its PRs ready and without the label. Each one is turned into a draft (full
+# CI then starts only in the merge stage, one PR at a time) and labelled, ONCE: the ledger keeps
+# its number, so a label the owner takes off and a PR the merge stage marked ready stay as they
+# are. A PR whose calls fail is not in the ledger and is tried again at the next look.
+DEPENDABOT_POLL_MINUTES="${DEPENDABOT_POLL_MINUTES:-10}"   # 0 = never adopt
+DEPENDABOT_LEDGER="$LOOP_STATE_DIR/dependabot-adopted.tsv" # pr  adopted_at
+_adopt_dependabot_locked() {
+  local stamp="$LOOP_STATE_DIR/.dependabot-looked" listing pr draft
+  [ -n "$(find "$stamp" -mmin "-${DEPENDABOT_POLL_MINUTES}" 2>/dev/null)" ] && return 0
+  listing=$(gh_retry pr list --app dependabot --state open --limit 100 \
+              --json number,isDraft --jq '.[] | "\(.number)\t\(.isDraft)"') || {
+    warn "adoption: could not list the Dependabot PRs — trying again at the next look"
+    return 0
+  }
+  touch "$stamp"
+  while IFS=$'\t' read -r pr draft <&3; do
+    [[ "$pr" =~ ^[0-9]+$ ]] || continue
+    awk -F'\t' -v pr="$pr" '$1 == pr { f = 1 } END { exit !f }' "$DEPENDABOT_LEDGER" 2>/dev/null && continue
+    if [ "$draft" != true ] && ! gh_retry pr ready "$pr" --undo >/dev/null; then
+      warn "adoption: could not turn Dependabot PR #${pr} into a draft — trying again"
+      rm -f "$stamp"; continue
+    fi
+    if ! queue_label_pr "$pr"; then
+      warn "adoption: could not label Dependabot PR #${pr} — trying again"
+      rm -f "$stamp"; continue
+    fi
+    printf '%s\t%s\n' "$pr" "$(utc_now)" >> "$DEPENDABOT_LEDGER"
+    log "adoption: Dependabot PR #${pr} is a draft with the ${MERGE_QUEUE_LABEL} label now"
+  done 3<<< "$listing"
+  return 0
+}
+queue_adopt_dependabot() {
+  [ "$DEPENDABOT_POLL_MINUTES" = 0 ] && return 0
+  with_lock "$LOOP_STATE_DIR/.dependabot.lock" _adopt_dependabot_locked || true
+}
+
 # ---- taking one PR to work on (review loop and merge loop) ----
 # Discovery runs in every loop that claims, right before its claim: the review loop is busy
 # for ~20 min per PR, and a label added meanwhile must still reach an idle merge loop. It is
@@ -620,6 +657,7 @@ queue_label_pr() {  # queue_label_pr <pr>   (the build loop labels its PR if do-
 # returns 0 = the queue matches GitHub, 1 = GitHub did not answer (the file stays as it is).
 # A failed write stops the loop: a queue that cannot be written cannot be claimed from safely.
 discover_or_stop() {
+  queue_adopt_dependabot
   queue_discover; local rc=$?
   [ "$rc" -eq 2 ] && stop_loop "PR QUEUE WRITE FAILED — fix $PR_QUEUE, then restart" 1
   return "$rc"

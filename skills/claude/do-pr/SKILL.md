@@ -185,6 +185,19 @@ No `Ticket:` line → nothing to close; say so in the report.
 
 **Done:** `git status --porcelain` empty; merged (interactive: on the user's go-ahead); the PR's tickets `done`; outcome reported — autonomous runs end with exactly one sentinel.
 
+## Dependency update PRs
+
+A Dependabot PR (branch `dependabot/…`, author `app/dependabot`), or any PR whose purpose is a version update, has no builder and no ticket: nobody ran it before you. Its contract is **"the new versions are in, and every app works as before"**. Dependabot groups and labels it; the pipeline treats it like any other PR, with these additions in the review stage (and in `auto`/full mode):
+
+1. **Read what changed.** From the lockfile diff, list every package that moves, also the transitive ones, with old → new version. For each direct package and each major step, read the release notes between the two versions. A major step hidden in a minor-looking PR is named in the PR comment.
+2. **Find who uses it.** Search every workspace (and `backend/`, which has its own lockfile) for imports, config and plugins of the package. Give both reviewers that list. The security reviewer also checks the source (registry, integrity), new install scripts and new transitive packages.
+3. **Prove it still works** in a clean clone (`d=$(mktemp -d)`; `git worktree add` would take the branch), so this worktree's `node_modules` stays as it is: `npm ci` in every package root the lockfiles name, then typecheck, lint, build and the full unit suite of **every workspace that uses a moved package**. This replaces "never the full suite" of the review stage, because there is no `Local checks green at` line. A package that runs in an app also gets a runtime check: start the app from the clean clone, or rebuild its service in this worktree's Docker stack and put it back afterwards, and walk one main path (`browser-check` for UI, a request for the API). A package no app ships (build or test tool) needs the build and the tests only.
+4. **Fix what breaks in this same PR.** Code, types, config or tests that must change for the new version are in scope: layer 1's out-of-scope stop does not apply to them. Never weaken or skip a test to get green. A break that needs a product decision, a data migration, or a pinned set that must move together (AgCore: the Expo SDK set and React, `apps/myfarmjob-mobile/CLAUDE.md`) is not forced: take that one package back out of the PR when the rest is fine, and say so; when nothing is left, `<<<MERGE_BLOCKED #N dependency:<package> <reason>>>>`.
+5. **Conflict in a lockfile** → take `main`'s lockfile and manifests, apply this PR's version change again with the package manager (`npm install <pkg>@<version> --package-lock-only` in that package root, or an update of the transitive package), and check with `npm ci`. Never merge a lockfile by hand.
+6. **After your push Dependabot stops rebasing the PR**: keeping it current with `main` is yours. Never write `@dependabot` commands, and never close its PR.
+
+The PR comment lists: packages moved, who uses them, what was run with its result, what broke and how it was fixed.
+
 ## Pipeline stages — `review` and `merge`
 
 The review loop and the merge loop split one merge into two stages, so the merge loop spends its time on CI and not on review. Each worktree has its own Docker stack and database, but all worktrees share one git store: the merge stage sees the review stage's local commits on the PR branch without a push. `auto` stays the full flow above; the merge loop runs it on a queued PR that has no review yet, and `issue-loop.sh` runs it on its own PRs.
@@ -193,7 +206,7 @@ Both stages are autonomous: the rules of *Autonomous runs* (one turn, a clean tr
 
 ### `/do-pr review #N`
 
-1. **Check out, merge `main`, scope.** `gh pr checkout <#>`, then `git fetch origin main && git merge --no-edit origin/main`. A conflict → call the Skill tool with "resolving-merge-conflicts". Then layer 1's trace and scope check (out of scope → `<<<MERGE_BLOCKED #N out-of-scope>>>`).
+1. **Check out, merge `main`, scope.** `gh pr checkout <#>`, then `git fetch origin main && git merge --no-edit origin/main`. A conflict → call the Skill tool with "resolving-merge-conflicts". Then layer 1's trace and scope check (out of scope → `<<<MERGE_BLOCKED #N out-of-scope>>>`). A version update → *Dependency update PRs* applies too.
 2. **Risk tier** — as in *Risk tier*, from the diff and `## Merge danger`.
 3. **Review — layers 2 and 3.** Capture `origin/main` and `HEAD`, then start the code reviewer and the security reviewer **at the same time** (two Agent calls in one message) on that pinned diff — in this stage the security pass does not wait for the correctness fixes. After your fixes are committed, **recheck: both roles, together, on the paths the fixes changed** (rechecks found bugs in the review's own fixes in #3206, #3207, #3210, #3213 and #3215). Fixes that follow a recheck get another round by both roles only when they change what code does. A round of fixes that touches only docs, comments or tests gets none: check it yourself, and name the commit in the PR comment. No round without a new fix, and no "final verdict" round. Each set of fixes is a new snapshot for the continuation limit. Layer 3's high-risk hand-checks still apply.
 4. **Fix** every correctness finding and every high/critical security finding; record medium/low in `SECURITY-findings.md` as layer 3 says. Commit locally — no push, not even for a high/critical fix (layer 3's push is for `auto`; here the merge stage pushes once).

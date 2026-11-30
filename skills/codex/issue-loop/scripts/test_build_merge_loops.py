@@ -81,6 +81,14 @@ if name == "gh":
             labels.append(label)
         save()
         sys.exit(0)
+    if args[:2] == ["pr", "ready"] and args[3:] == ["--undo"]:
+        if state.get("ready_fail", 0) > 0:
+            state["ready_fail"] -= 1
+            save()
+            sys.exit(1)
+        next(p for p in state["prs"] if p["number"] == int(args[2]))["draft"] = True
+        save()
+        sys.exit(0)
     if args[:2] == ["pr", "edit"]:
         if state.get("label_fail", 0) > 0:      # GitHub does not answer this many label calls
             state["label_fail"] -= 1
@@ -98,6 +106,10 @@ if name == "gh":
         if state.get("gh_down"):
             sys.exit(1)
         prs = [p for p in state["prs"] if p["state"] == "OPEN"]
+        if "--app" in args:
+            prs = [p for p in prs if p.get("app") == args[args.index("--app") + 1]]
+            print("\n".join("%s\t%s" % (p["number"], str(p.get("draft", False)).lower()) for p in prs))
+            sys.exit(0)
         if "--label" in args:
             prs = [p for p in prs if args[args.index("--label") + 1] in p.get("labels", [])]
         if "--head" in args:
@@ -294,7 +306,7 @@ class LoopHarness:
                         HOME=str(self.top / "home"), LOOP_STATE_DIR=str(self.state_dir),
                         XDG_CACHE_HOME=str(self.top / "cache"),
                         CYCLE_MINUTES="1", MERGE_POLL_MINUTES="1", REVIEW_POLL_MINUTES="1", MAX_FAILS="2", PRETTY_OUTPUT="0",
-                        GH_RETRIES="2", GH_RETRY_BASE="0", AUTO_MIGRATE="1",
+                        GH_RETRIES="2", GH_RETRY_BASE="0", AUTO_MIGRATE="1", DEPENDABOT_POLL_MINUTES="0",
                         LOG_DIR="./issue-loop-logs", STOP_FILE=".issue-loop-stop",
                         GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
                         GIT_AUTHOR_NAME="Loop fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
@@ -1425,6 +1437,44 @@ class QueueFileTests(LoopHarness, unittest.TestCase):
         self.assertEqual(len([a for a in self.gh if a[:2] == ["pr", "list"]]), 1)
         self.ok('queue_discover')
         self.assertEqual(self.states(), {31: "queued", 38: "merging"})
+
+    def test_a_dependabot_pr_is_adopted_once_as_a_labelled_draft(self):
+        self.env["DEPENDABOT_POLL_MINUTES"] = "10"
+        self.pr(51, "dependabot/npm/zod", push=False)
+        self.pr(52, "feature/by-hand", push=False)
+        self.state["prs"][-2]["app"] = "dependabot"
+        self.write_state()
+        out = self.ok('discover_or_stop; echo "rc=$?"')
+        self.assertIn("rc=0", out)
+        prs = {p["number"]: p for p in self.mock_state()["prs"]}
+        self.assertTrue(prs[51]["draft"])
+        self.assertEqual(prs[51]["labels"], ["merge-queue"])
+        self.assertFalse(prs[52].get("labels"))
+        self.assertEqual(self.states(), {51: "queued"})
+        # the merge stage marks it ready and the owner takes the label off: neither is undone
+        self.state = self.mock_state()
+        row = next(p for p in self.state["prs"] if p["number"] == 51)
+        row["draft"], row["labels"] = False, []
+        self.write_state()
+        self.ok('rm -f "$LOOP_STATE_DIR/.dependabot-looked"; discover_or_stop')
+        row = next(p for p in self.mock_state()["prs"] if p["number"] == 51)
+        self.assertEqual((row["draft"], row["labels"]), (False, []))
+        self.assertEqual(self.states(), {})
+
+    def test_adoption_looks_once_per_interval_and_retries_a_failed_pr(self):
+        self.env["DEPENDABOT_POLL_MINUTES"] = "10"
+        self.pr(51, "dependabot/npm/zod", push=False)
+        self.state["prs"][-1]["app"] = "dependabot"
+        self.state["ready_fail"] = 2
+        self.write_state()
+        self.assertIn("could not turn Dependabot PR #51", self.ok('queue_adopt_dependabot'))
+        self.assertEqual(self.states(), {})
+        self.ok('queue_adopt_dependabot')          # no wait after a failure
+        row = next(p for p in self.mock_state()["prs"] if p["number"] == 51)
+        self.assertEqual(row["labels"], ["merge-queue"])
+        self.ok('queue_adopt_dependabot')          # inside the interval: no look
+        self.load_calls()
+        self.assertEqual(len([a for a in self.gh if "--app" in a]), 2)
 
     def test_discovery_changes_nothing_when_github_does_not_answer(self):
         self.pr(31, "feature/a", push=False, labels=["merge-queue"])

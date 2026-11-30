@@ -36,7 +36,7 @@ Categorize every finding by FIX-SIZE and autonomy, not by severity. A high-sever
 |------|----------|--------|
 | 🟢 **Small** | Localized, obvious, ≲15 lines, no shared-component/token/API change, zero regression risk. E.g. add `aria-label`, restore focus ring, swap hardcoded hex → token, add a loading/empty state, fix icon-in-input color. | **Fix now**, then re-verify in browser |
 | 🟡 **Medium** | Contained to the feature's own files, one clear correct fix per a cited skill rule, may touch a few files / one component, low regression risk, no product/UX decision needed. E.g. fix hook deps / stale closure, add error handling + state, fix responsive breakpoint, rewire dropdown `bg`+`color`. | **Fix now**, then re-verify |
-| 🔴 **Large** | Needs architectural change, crosses module/app boundaries, edits a SHARED component / design system / API contract, requires a product or UX judgment call, or carries real regression risk OUTSIDE the feature. | **Do NOT fix** — escalate with `file:line` + concrete recommendation |
+| 🔴 **Large** | Needs architectural change, crosses module/app boundaries, edits a SHARED component's contract or layout on other screens, the design system or an API contract (one shared CSS rule of at most 15 lines is 🟡), requires a product or UX judgment call, or carries real regression risk OUTSIDE the feature. | **Do NOT fix** — escalate with `file:line` + concrete recommendation |
 
 ## Phase 1 — Preparation
 1. Identify scope: which pages/components changed, and which app each belongs to. Default to the recently-changed code (the new feature), not the whole codebase.
@@ -71,14 +71,14 @@ Record every finding with location + the rule / token it violates. Do not fix ye
 2. **Fix all 🟢 small and 🟡 medium in-scope issues.** Functional / React fixes cite a `react-best-practices` rule; a11y / design fixes use `design-review` / `web-design-guidelines` and the app's `DESIGN.md` tokens/components. No hacks, no magic values. An in-scope finding that a recorded decision or a best practice settles is fixed (tracker *Filing gate*, rules 1–2), whatever its age.
 3. Re-open each affected page and re-verify every fix with a fresh snapshot (and re-check console / network).
 4. Loop Phase 2/3 → Phase 4 until the feature works end-to-end with zero console / network errors, is accessible and on-design, and no 🟢/🟡 issues remain.
-5. Queue every 🔴 large issue and every `outside` finding for the report — do NOT fix them. Remove dead code your fixes orphan.
+5. Return every 🔴 large issue and every `outside` finding in the report, unfixed, with the size of its fix in lines: the caller decides under Filing gate rule 4. Remove dead code your fixes orphan.
 
 ## Phase 5 — Report
 Output exactly these sections:
 - ✅ **Verified**: what you confirmed works / accessible / on-design (flows, states, viewports, themes)
 - 🔧 **Fixed**: each issue + its size (🟢/🟡) + how you patched it + the rule / token cited, `file:line`
 - 🔴 **In scope, not fixed** — `file:line`, why it was not fixed (size exception or open question), and the recorded rule or best practice that answers it, or "open question" with 2–3 options and a recommendation.
-- 📋 **Outside this PR** — one line each: component, measured fact, rule or practice broken. The caller records these through the Filing gate (rules 4–6). They are not 🔴.
+- 📋 **Outside this PR** — one line each: component, measured fact, rule or practice broken. The caller fixes or records these through the Filing gate (rules 4–6). They are not 🔴.
 
 Then append the standard Change Summary:
 **Changes**: [file]: [what+why]

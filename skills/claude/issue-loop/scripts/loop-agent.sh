@@ -134,8 +134,8 @@ blocker chain and build the BLOCKING ticket instead (the deepest one that is its
 ready-for-agent), so the chain clears from the bottom up. Build it end-to-end, opening a PR \
 against ${MAIN_BRANCH} when the local gate is green. Handle every finding through the Filing gate in \
 docs/agents/issue-tracker.md: fix in this PR what a recorded decision or a best practice \
-settles, surface what stays open, file what lies outside this PR, and join an open ticket on \
-the same component first. A new ticket belongs in that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
+settles, record what stays open or lies outside this PR (rules 5 and 6: join first, then a ticket \
+or a FINDINGS.md line). A new ticket or line belongs in that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
 nothing and say so."
   [ -n "$2" ] && p="${p} Treat these tickets as NOT done, their PR has not merged: ${2}."
   printf '%s' "$p"

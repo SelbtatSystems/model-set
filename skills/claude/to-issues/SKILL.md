@@ -128,8 +128,9 @@ once the feature is built. Its *What to build* is the same each time:
 >    Skip it when the set has no user interface, and say so.
 >
 > Handle every finding of helpers 2 and 3 through the tracker's *Filing gate*: fix in this PR what
-> a recorded decision or a best practice settles, file a follow-up ticket for what lies outside
-> this PR. Write one **implementation report** in this issue's `## Comments`: what shipped, what
+> a recorded decision or a best practice settles, record what lies outside
+> this PR by its rule 6 (ticket or `FINDINGS.md` line). Then turn the open `FINDINGS.md` lines into
+> sweep tickets as the tracker's *When a line is done* says. Write one **implementation report** in this issue's `## Comments`: what shipped, what
 > each story and box was checked against, the follow-up tickets filed (by whom), each defect left
 > (component, measured fact, why it was not fixed here), and each open question with its options
 > and a recommendation. At close, set this issue `ready-for-human`, not `done`: the report is how
@@ -137,3 +138,6 @@ once the feature is built. Its *What to build* is the same each time:
 
 Follow-up tickets that QA files are built by the loop like any other ticket. They get **no QA
 ticket of their own**, and QA does not run again on them, so the line ends after its follow-ups.
+
+QA's `**Blocked by:**` is the planned set; it stays frozen when agents file tickets later
+(tracker, *When a line is done*).

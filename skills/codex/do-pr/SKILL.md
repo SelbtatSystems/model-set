@@ -158,8 +158,8 @@ diff is confirmed in scope.
    - Dismiss it with a one-line reason.
    - Route it through the tracker's *Filing gate* — only for a finding that existed before this
      diff. Patch it on the branch when a recorded decision or a best practice settles it and it lies
-     in code this PR changes (rules 1–2). Otherwise file it through rules 3–5, so it is surfaced,
-     never dropped. A finding that existed before this diff never blocks the merge.
+     in code this PR changes (rules 1–2). Otherwise record it through rules 3–6, so it becomes a ticket
+     or a `FINDINGS.md` line, never dropped. A finding that existed before this diff never blocks the merge.
 5. Smells, at most 3, not blocking: match the smell baseline of `skills/code-review/SKILL.md`
    against the product code the diff adds. List them in the PR comment under
    `Smells (not blocking)`, or write `Smells: none`. Do not patch, file or count them. A smell

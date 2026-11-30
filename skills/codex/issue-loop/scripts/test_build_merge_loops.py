@@ -1045,6 +1045,27 @@ class MergeLoopTests(LoopHarness, unittest.TestCase):
         self.assertEqual([(r[3], r[4]) for r in self.metrics()][:3],
                          [("queued", "#21"), ("merge_start:full", "#21"), ("merge_end:merged", "#21")])
 
+    def test_a_dependabot_pr_is_reviewed_by_the_review_loop_only(self):
+        self.pr(11, "dependabot/npm/a")                            # never reviewed
+        self.pr(12, "dependabot/npm/b")                            # covered by its stamp
+        self.pr(13, "dependabot/npm/c")                            # one commit after the stamp
+        self.pr(14, "dependabot/npm/d")                            # stamp not in the branch
+        self.pr(15, "feature/pr-15")                               # not of this lane: full flow
+        at = "2026-11-29T10:00:0%dZ"
+        for n, branch in ((12, "b"), (13, "c"), (14, "d")):
+            self.queue((at % (n - 10), n, "dependabot/npm/" + branch, "-", "-", "-", "reviewed", "-", "-", "0"))
+        self.queue((at % 1, 11, "dependabot/npm/a", "-", "-", "-"), (at % 5, 15, "feature/pr-15", "-", "-", "-"))
+        main = self.git(self.seed, "rev-parse", "origin/main")
+        (self.state_dir / "pr-stamps.tsv").write_text("".join(
+            "\t".join([n, sha, "low", "0", "0", "2026-11-29T10:30:00Z"]) + "\n"
+            for n, sha in (("12", self.tip("dependabot/npm/b")), ("13", main), ("14", "deadbeef" * 5))))
+        self.assertEqual(self.run_loop("merge-loop.sh", self.wt3, stop_after=1), 0, self.output)
+        self.assertEqual([c["prompt"] for c in self.agents],
+                         [self.sigil + "do-pr merge #12 sha=" + self.tip("dependabot/npm/b"), self.sigil + "do-pr auto #15"])
+        self.assertEqual({r[1]: (r + ["queued"])[6] for r in self.rows("pr-queue.tsv")}, {"11": "queued", "13": "queued", "14": "queued"})
+        self.assertEqual([r[9] for r in self.rows("pr-queue.tsv") if len(r) > 9 and r[1] in ("13", "14")], ["0", "0"])
+        self.assertEqual(self.git(self.wt3, "branch", "--show-current"), "chore/wt3-base")
+
     def test_merge_poll_minutes_defaults_to_two(self):
         env = dict(self.env)
         env.pop("MERGE_POLL_MINUTES")

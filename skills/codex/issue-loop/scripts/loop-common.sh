@@ -473,7 +473,8 @@ _queue_claim_unlocked() {
   local from="$1" to="$2" owner="$3" skip=" ${4:-} " pick
   _queue_release_dead_unlocked || return 1
   pick=$(queue_lines | awk -F'\t' -v s="$from" -v skip="$skip" \
-           '$7 == s && $8 == "-" && !index(skip, " " $2 " ") { print $10 "\t" $1 "\t" $2 }' \
+           -v no="$([ "$from>$to" = "queued>merging" ] && echo "$REVIEW_ONLY_PREFIX")" \
+           '$7 == s && $8 == "-" && !index(skip, " " $2 " ") && !(no != "" && index($3, no) == 1) { print $10 "\t" $1 "\t" $2 }' \
            | sort -s -t$'\t' -k1,1n -k2,2 | head -1 | cut -f3)
   [ -n "$pick" ] || return 3
   _rewrite "$PR_QUEUE" "$QUEUE_NORM"' if ($2 == pr) { $7 = to; $8 = owner; $9 = from } print' \
@@ -618,6 +619,9 @@ queue_label_pr() {  # queue_label_pr <pr>   (the build loop labels its PR if do-
 # CI then starts only in the merge stage, one PR at a time) and labelled, ONCE: the ledger keeps
 # its number, so a label the owner takes off and a PR the merge stage marked ready stay as they
 # are. A PR whose calls fail is not in the ledger and is tried again at the next look.
+# Their review belongs to the review loop alone: the merge loop never claims one that is not
+# reviewed, and gives back one whose stamp does not cover its branch (merge_one).
+REVIEW_ONLY_PREFIX="${REVIEW_ONLY_PREFIX-dependabot/}"
 DEPENDABOT_POLL_MINUTES="${DEPENDABOT_POLL_MINUTES:-10}"   # 0 = never adopt
 DEPENDABOT_LEDGER="$LOOP_STATE_DIR/dependabot-adopted.tsv" # pr  adopted_at
 _adopt_dependabot_locked() {
@@ -664,6 +668,10 @@ discover_or_stop() {
 }
 
 # Unclaimed PRs in any of the given states (the cheap look before a cycle).
+queue_has_merge_work() {  # reviewed, or queued and not for the review loop alone
+  queue_lines | awk -F'\t' -v no="$REVIEW_ONLY_PREFIX" \
+    '$8 == "-" && ($7 == "reviewed" || ($7 == "queued" && !(no != "" && index($3, no) == 1))) { f = 1 } END { exit !f }'
+}
 queue_has_work() {  # queue_has_work <state>...
   queue_lines | awk -F'\t' -v want=" $* " '$8 == "-" && index(want, " " $7 " ") { f = 1 } END { exit !f }'
 }

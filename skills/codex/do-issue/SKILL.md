@@ -136,7 +136,7 @@ Discover the repo's quality gate first (`cat package.json`, `ls .github/workflow
 
 If this ticket adds a DB migration, apply it to **the current worktree's own database** before testing — each worktree runs a separate DB volume, so tests and runtime exercise that stack, not main's.
 
-**Findings (build, gate, frontend review) → tracker *Filing gate*.** On the screens and in the code this PR touches, fix what a recorded decision or a best practice settles; cite the source or the practice in the PR body. Surface what stays open (rule 3). File what lies outside this PR (rule 4); list it under "Found outside this PR". Join an open ticket on the same component first (rule 5). A contract line "file a follow-up ticket" means: run the Filing gate. Give `frontend-review` the base SHA and this PR's changed files, so it marks each finding `in scope` or `outside`.
+**Findings (build, gate, frontend review) → tracker *Filing gate*.** On the screens and in the code this PR touches, fix what a recorded decision or a best practice settles; cite the source or the practice in the PR body. Surface what stays open (rule 3). Record what lies outside this PR (rule 4); list it under "Found outside this PR". Join an open ticket or line on the same component first (rule 5); rule 6 decides ticket or `FINDINGS.md` line. Leave QA's `**Blocked by:**` as it is. A contract line "file a follow-up ticket" means: run the Filing gate. Give `frontend-review` the base SHA and this PR's changed files, so it marks each finding `in scope` or `outside`.
 
 ✓ **Done when:** the branch contains `origin/main`, the gate is green, and every acceptance criterion was confirmed by a command you ran — in that order, on that base.
 

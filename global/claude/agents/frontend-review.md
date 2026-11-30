@@ -78,7 +78,7 @@ Output exactly these sections:
 - ✅ **Verified**: what you confirmed works / accessible / on-design (flows, states, viewports, themes)
 - 🔧 **Fixed**: each issue + its size (🟢/🟡) + how you patched it + the rule / token cited, `file:line`
 - 🔴 **In scope, not fixed** — `file:line`, why it was not fixed (size exception or open question), and the recorded rule or best practice that answers it, or "open question" with 2–3 options and a recommendation.
-- 📋 **Outside this PR** — one line each: component, measured fact, rule or practice broken. The caller files these through the Filing gate (rule 4). They are not 🔴.
+- 📋 **Outside this PR** — one line each: component, measured fact, rule or practice broken. The caller records these through the Filing gate (rules 4–6). They are not 🔴.
 
 Then append the standard Change Summary:
 **Changes**: [file]: [what+why]

@@ -32,6 +32,7 @@ production path and its relevant callers, tests, and old behaviour. Cover:
 - Frontend state, event lifecycles, error/empty paths, and caller/server contracts.
 - Every acceptance criterion: implemented and supported by tests, partial,
   missing, or requiring the parent's runtime verification.
+- Read CODING_STANDARDS.md and apply each rule to the diff. Cite the rule number.
 - Documented standards that tooling does not already check. Report duplication
   or complexity only when it causes a concrete maintenance or correctness cost;
   do not expand this into an unrelated cleanup project.

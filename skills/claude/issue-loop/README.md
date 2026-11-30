@@ -367,7 +367,9 @@ merge loops take it in order". Every split runner calls it at start.
 **Dependabot PRs** enter the same way: before discovery, at most every
 `DEPENDABOT_POLL_MINUTES` (10; 0 = off), the loop turns each new open Dependabot PR into a
 draft and adds the label. It does this once per PR (`dependabot-adopted.tsv`), so a label you
-take off stays off. How they are reviewed: do-pr, *Dependency update PRs*.
+take off stays off. Only the review loop reviews them:
+the merge loop takes one only with a stamp that covers its whole branch, and sends any other
+back to `queued` (`merge_end:to_review`). How they are reviewed: do-pr, *Dependency update PRs*.
 
 **Who runs discovery:** every loop that claims — the review loop and the merge
 loop — right before each claim and on each idle look. It is one `gh pr list` call

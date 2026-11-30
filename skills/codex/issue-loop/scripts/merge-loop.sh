@@ -114,6 +114,15 @@ merge_one() {  # merge_one <pr> <branch> <claimed-from> <earlier attempts>
       warn "#${pr} is reviewed but has no stamp — the full do-pr runs"
     fi
   fi
+  # The review loop alone reviews a PR of this lane: an uncovered commit sends it back there.
+  if [ -n "$REVIEW_ONLY_PREFIX" ] && [[ "$branch" == "$REVIEW_ONLY_PREFIX"* ]] \
+     && { [ "$mode" = full ] || [ "${after:-0}" -gt 0 ]; }; then
+    warn "#${pr} has commits its review does not cover — back to the review loop"
+    metric "merge_end:to_review" "#${pr}" 0
+    queue_release "$pr" queued && CLAIM_PR="" || warn "could not give #${pr} back to the queue"
+    LAST_RESULT="to_review"
+    return
+  fi
   [ "$attempt" -gt 1 ] && warn "retrying #${pr} (attempt ${attempt}) — ${RETRY_WARN}"
   if [ "$mode" = "merge" ]; then
     prompt=$(merge_stage_prompt "$pr" "$sha" "$attempt"); call="merge #${pr} sha=${sha:0:7}"
@@ -188,7 +197,7 @@ while :; do
   check_stop
   # Nothing to merge: one discovery call, no git, no database.
   discover_or_stop
-  if ! queue_has_work reviewed queued; then
+  if ! queue_has_merge_work; then
     idle_begin
     countdown $((MERGE_POLL_MINUTES*60)) "nothing to merge — next look"
     continue

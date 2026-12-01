@@ -16,6 +16,9 @@ PR_MODEL="${PR_MODEL:-opus}"              # merge coordinator
 # 2026-11-28). An explicit empty value (MAIN_EFFORT=) leaves --effort off, so settings.json decides.
 MAIN_EFFORT="${MAIN_EFFORT-high}"         # --effort for build + triage
 PR_EFFORT="${PR_EFFORT-high}"             # --effort for merge
+# The QA ticket (NN-qa-*.md) runs on its own coordinator (owner, 2026-12-01: Fable, high).
+QA_MODEL="${QA_MODEL:-fable}"
+QA_EFFORT="${QA_EFFORT-high}"
 # Compact a session when its context reaches this size (owner, 2026-11-28: 400k). Every turn
 # re-sends the whole context, and builds ran at 200–500k per turn. Empty = the CLI's own window.
 AGENT_COMPACT_WINDOW="${AGENT_COMPACT_WINDOW-400000}"
@@ -134,8 +137,8 @@ blocker chain and build the BLOCKING ticket instead (the deepest one that is its
 ready-for-agent), so the chain clears from the bottom up. Build it end-to-end, opening a PR \
 against ${MAIN_BRANCH} when the local gate is green. Handle every finding through the Filing gate in \
 docs/agents/issue-tracker.md: fix in this PR what a recorded decision or a best practice \
-settles, record what stays open or lies outside this PR (rules 5 and 6: join first, then a ticket \
-or a FINDINGS.md line). A new ticket or line belongs in that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
+settles, and write what stays open or lies outside this PR as a FINDINGS.md line in that same folder \
+(rule 5); file a ticket only in rule 6's emergencies. A QA ticket (NN-qa-*.md) is worked as docs/agents/qa.md says. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
 nothing and say so."
   [ -n "$2" ] && p="${p} Treat these tickets as NOT done, their PR has not merged: ${2}."
   printf '%s' "$p"

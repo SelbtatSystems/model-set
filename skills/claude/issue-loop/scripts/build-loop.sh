@@ -119,8 +119,8 @@ unmerged_list() { grep -v '^$' <<< "$UNMERGED" | paste -sd, - | sed 's/,/, /g'; 
 # A ready-for-agent ticket is startable only when every ticket its `**Blocked by:**` line names
 # is done or wontfix AND not held back by the merged-blocker rule. A named file that no longer
 # exists counts as satisfied (renamed or archived), as in issue-loop.sh.
-count_startable() {
-  local f b open n=0
+list_startable() {
+  local f b open
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     open=0
@@ -128,9 +128,22 @@ count_startable() {
       [ -f "$TRACKER_DIR/issues/$b" ] || continue
       if ! is_done "$b" || grep -qFx -- "$b" <<< "$UNMERGED"; then open=1; break; fi
     done
-    [ "$open" -eq 0 ] && n=$((n+1))
+    [ "$open" -eq 0 ] && printf '%s\n' "$f"
   done <<< "$(list_role 'ready-for-agent')"
-  echo "$n"
+  return 0
+}
+count_startable() { list_startable | wc -l | tr -d ' '; }
+
+# The ticket do-issue takes next (its step 1): the lowest-numbered `Priority: next` one, else the
+# lowest-numbered one. Only the model choice for a QA ticket reads it.
+next_ticket() {
+  local all prio
+  all=$(list_startable | awk -F/ '{ n = $NF; sub(/-.*/, "", n); print n "\t" $0 }' | sort -n | cut -f2-)
+  [ -n "$all" ] || return 0
+  prio=$(while IFS= read -r f; do
+           grep -qE '^\*\*Priority:\*\*[[:space:]]*next' "$f" && printf '%s\n' "$f"
+         done <<< "$all" | head -1)
+  basename "${prio:-$(head -1 <<< "$all")}"
 }
 
 queued_for_tracker() { queue_lines | awk -F'\t' -v t="$TRACKER_KEY" '$4 == t' | grep -c . ; }
@@ -368,12 +381,20 @@ run_build() {
   REFLOG=$(git rev-parse --git-path logs/HEAD)
   reflog_before=$(wc -l < "$REFLOG" 2>/dev/null || echo 0)
   local not_done; not_done=$(unmerged_list)
+  local next prompt; next=$(next_ticket)
+  prompt=$(build_prompt "$TRACKER_DIR" "$not_done")
+  local MAIN_MODEL="$MAIN_MODEL" MAIN_EFFORT="$MAIN_EFFORT"     # run_agent reads these
+  if [[ "$next" =~ ^[0-9]+-qa- ]]; then
+    MAIN_MODEL="${QA_MODEL:-$MAIN_MODEL}"; MAIN_EFFORT="${QA_EFFORT:-$MAIN_EFFORT}"
+    prompt="${prompt} The ticket to take now is the QA ticket ${next}: take no other."
+    log "QA ticket ${next} — coordinator ${MAIN_MODEL:-configured model}, effort ${MAIN_EFFORT:-default}"
+  fi
   step "Launching $(agent_label main) → $(skill_call do-issue) in ${TRACKER_DIR} …"
   [ -n "$not_done" ] && log "treating as NOT done (PR not merged yet): ${not_done}"
   log "streaming below + → ${D}$logfile${R}"
   started=$(date +%s)
   metric build_start -
-  run_agent main "$logfile" "$(build_prompt "$TRACKER_DIR" "$not_done")"
+  run_agent main "$logfile" "$prompt"
   local rc=$?
   local tickets; tickets=$(changed_tickets "$roles_before")
   local visited; visited=$(visited_branches "$reflog_before")
@@ -422,8 +443,9 @@ run_build() {
     metric build_end:no_work "${tickets:--}" "$secs"
     return 5
   fi
-  # Progress is measured, not claimed: an open PR, or a ticket that left ready-for-agent.
-  if [ "$opened" -eq 1 ] || [ "$(count_role 'ready-for-agent')" -lt "$before_ready" ]; then
+  # Progress is measured, not claimed: an open PR, or a ticket that left ready-for-agent. QA files
+  # tickets while its own leaves, so the count alone would hide that.
+  if [ "$opened" -eq 1 ] || [ -n "$tickets" ] || [ "$(count_role 'ready-for-agent')" -lt "$before_ready" ]; then
     ok "build finished."
     metric build_end:ok "${tickets:--}" "$secs"
     return 0

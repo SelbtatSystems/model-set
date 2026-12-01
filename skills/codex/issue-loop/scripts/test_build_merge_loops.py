@@ -1734,6 +1734,28 @@ class ClaudeBuildLoopTests(BuildLoopTests):
         self.assertNotIn("--effort", args)
         self.assertIsNone(self.agents[0]["compact_window"])
 
+    def test_qa_ticket_runs_on_its_own_model(self):
+        self.ticket("02-qa-full-implementation-review.md", "ready-for-agent")
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
+        args = self.agent_args("build")
+        self.assertEqual(args[args.index("--model") + 1], "fable")
+        self.assertEqual(args[args.index("--effort") + 1], "high")
+        self.assertIn("QA ticket 02-qa-full-implementation-review.md: take no other", self.agents[0]["prompt"])
+
+    def test_a_ticket_about_a_qa_review_is_no_qa_ticket(self):
+        self.ticket("49-small-fixes-from-the-qa-review.md", "ready-for-agent")
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
+        args = self.agent_args("build")
+        self.assertEqual(args[args.index("--model") + 1], "opus")
+
+    def test_a_lower_ticket_goes_before_qa_on_the_build_model(self):
+        self.ticket("01-alpha.md", "ready-for-agent")
+        self.ticket("02-qa-full-implementation-review.md", "ready-for-agent")
+        self.assertEqual(self.run_loop("build-loop.sh", self.wt1, "tracker", stop_after=1), 0, self.output)
+        args = self.agent_args("build")
+        self.assertEqual(args[args.index("--model") + 1], "opus")
+        self.assertNotIn("take no other", self.agents[0]["prompt"])
+
     def test_issue_loop_model_can_be_chosen(self):
         self.ticket("01-alpha.md", "ready-for-agent")
         self.env.update(MAIN_MODEL="fable", MAIN_EFFORT="medium")

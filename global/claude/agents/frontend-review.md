@@ -38,6 +38,9 @@ Categorize every finding by FIX-SIZE and autonomy, not by severity. A high-sever
 | 🟡 **Medium** | Contained to the feature's own files, one clear correct fix per a cited skill rule, may touch a few files / one component, low regression risk, no product/UX decision needed. E.g. fix hook deps / stale closure, add error handling + state, fix responsive breakpoint, rewire dropdown `bg`+`color`. | **Fix now**, then re-verify |
 | 🔴 **Large** | Needs architectural change, crosses module/app boundaries, edits a SHARED component's contract or layout on other screens, the design system or an API contract (one shared CSS rule of at most 15 lines is 🟡), requires a product or UX judgment call, or carries real regression risk OUTSIDE the feature. | **Do NOT fix** — escalate with `file:line` + concrete recommendation |
 
+## QA mode (read-only)
+The caller says "QA mode": you are helper 3 of `docs/agents/qa.md`. Follow its *Helper 3* section, change no file, and report every finding unfixed. Phases 1–3 apply to the journeys you were given; skip Phases 4 and 5 and return the coverage table and the findings.
+
 ## Phase 1 — Preparation
 1. Identify scope: which pages/components changed, and which app each belongs to. Default to the recently-changed code (the new feature), not the whole codebase.
 2. Get the base SHA and the PR's changed files from the caller. For each finding record **Scope**: `in scope` (a screen, component or file this PR changes) or `outside`.

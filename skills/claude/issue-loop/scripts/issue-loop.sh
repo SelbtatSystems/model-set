@@ -881,8 +881,8 @@ blocker chain and build the BLOCKING ticket instead (the deepest one that is its
 ready-for-agent), so the chain clears from the bottom up. Build it end-to-end, opening a PR \
 against ${MAIN_BRANCH} when the local gate is green. Handle every finding through the Filing gate in \
 docs/agents/issue-tracker.md: fix in this PR what a recorded decision or a best practice \
-settles, record what stays open or lies outside this PR (rules 5 and 6: join first, then a ticket \
-or a FINDINGS.md line). A new ticket or line belongs in that same folder. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
+settles, and write what stays open or lies outside this PR as a FINDINGS.md line in that same folder \
+(rule 5); file a ticket only in rule 6's emergencies. A QA ticket (NN-qa-*.md) is worked as docs/agents/qa.md says. Only if EVERY ready-for-agent ticket is blocked by something unfinished: change \
 nothing and say so. This loop merges its own PR: do not add the merge-queue label (it would hand \
 the PR to the review and merge loops as well)."
   local rc=$?

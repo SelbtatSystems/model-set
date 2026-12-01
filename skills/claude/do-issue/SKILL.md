@@ -41,6 +41,8 @@ Stop and surface to the user — build nothing — if the ticket is not AFK (`**
 
 State the chosen ticket's number and title before going on.
 
+**A QA ticket** (file `NN-qa-*.md`): work it as `docs/agents/qa.md` says, in place of steps 2–6. It changes no product code and opens no PR.
+
 ✓ **Done when:** one AFK issue file is chosen, its number and title are stated, and every blocker it names is `done`.
 
 ### 2. Read the contract
@@ -127,7 +129,7 @@ Discover the repo's quality gate first (`cat package.json`, `ls .github/workflow
 
 If this ticket adds a DB migration, apply it to **the current worktree's own database** before testing — each worktree runs a separate DB volume, so tests and runtime exercise that stack, not main's.
 
-**Findings from the build, the gate and the frontend review** go through the tracker's *Filing gate*. Fix in this PR what a recorded decision or a best practice settles, on the screens and in the code this PR touches, and cite the source or the practice in the PR body. Surface what stays open (rule 3). What is left outside this PR is recorded and listed under "Found outside this PR". Before you record anything, apply rule 4: an older or outside fault that meets its limits is fixed here and listed in the PR body under "Fixed on the way" (`none` when there is none). Join an open ticket or line on the same component first (rule 5); rule 6 decides ticket or `FINDINGS.md` line. Leave QA's `**Blocked by:**` as it is. A contract line that says "file a follow-up ticket" means: run the Filing gate. Give `frontend-review` the base SHA and this PR's changed files, so it marks each finding `in scope` or `outside`.
+**Findings from the build, the gate and the frontend review** go through the tracker's *Filing gate*. Fix in this PR what a recorded decision or a best practice settles, on the screens and in the code this PR touches, and cite the source or the practice in the PR body. Surface what stays open (rule 3). What is left outside this PR is recorded and listed under "Found outside this PR". Before you record anything, apply rule 4: an older or outside fault that meets its limits is fixed here and listed in the PR body under "Fixed on the way" (`none` when there is none). Everything else is one line in the folder's `FINDINGS.md` (rule 5); QA turns the lines into tickets. File a ticket yourself only in rule 6's emergencies. Leave QA's `**Blocked by:**` as it is. A contract line that says "file a follow-up ticket" means: run the Filing gate. Give `frontend-review` the base SHA and this PR's changed files, so it marks each finding `in scope` or `outside`.
 
 ✓ **Done when:** the branch contains `origin/main`, the gate is green, and every acceptance criterion was confirmed by a command you ran — in that order, on that base.
 

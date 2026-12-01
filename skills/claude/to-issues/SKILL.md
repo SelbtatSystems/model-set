@@ -102,42 +102,13 @@ Do NOT close or modify any parent issue.
 
 ### 6. Close the set with a QA slice
 
-Every published set ends with one more issue: **QA — full implementation review**, numbered last,
-`**Triage:** ready-for-agent`, and **blocked by every other issue in the set** so it can only run
-once the feature is built. Its *What to build* is the same each time:
+Every published set ends with one more issue: **QA — full implementation review**, file
+`NN-qa-full-implementation-review.md`, numbered last, `**Triage:** ready-for-agent`. Its
+`**Blocked by:**` names the file of **every other issue in the set** (a loop reads file names, not
+"every other issue"), so it runs once the feature is built. The list stays frozen.
 
-> You are the QA coordinator (the build loop's Opus agent). Start these three helpers **in
-> parallel**, each with the PRD, this tracker's tickets and the merged PRs of the set, then act on
-> their reports:
->
-> 1. **Architecture and defects — Fable, high effort** (`model: "fable"`, a `general-purpose`
->    agent). It runs `/improve-codebase-architecture` on the code this ticket line built:
->    step 1 (*Explore*) only, autonomous — no HTML report, no `xdg-open`, no questions, no grilling.
->    It files each **strong, worthwhile** finding as a follow-up ticket in this tracker: a
->    deepening opportunity with a clear payoff, a syntax or type error, or a bug. Each ticket is
->    `ready-for-agent` when the tracker's *Filing gate* settles it (else `ready-for-human`), with
->    the measured fact and `file:line`, and `**Blocked by:** None`. Before filing it joins an open
->    ticket on the same component. Not filed: taste, naming, speculative refactors, anything a
->    recorded ADR rejects. It returns the list of tickets it filed.
-> 2. **Acceptance criteria — Opus, high effort** (`model: "opus"`). It checks every acceptance box
->    of every ticket in the set against the running app and the code: met, not met (measured fact),
->    or not checkable (why). It changes nothing.
-> 3. **Frontend flow — Sonnet** (`frontend-review`). It drives the PRD's user stories end-to-end
->    in the browser as a real user would, at every display size, and reports where the flow is not
->    coherent: dead ends, wrong order, missing states, text that contradicts another screen.
->    Skip it when the set has no user interface, and say so.
->
-> Handle every finding of helpers 2 and 3 through the tracker's *Filing gate*: fix in this PR what
-> a recorded decision or a best practice settles, record what lies outside
-> this PR by its rule 6 (ticket or `FINDINGS.md` line). Then turn the open `FINDINGS.md` lines into
-> sweep tickets as the tracker's *When a line is done* says. Write one **implementation report** in this issue's `## Comments`: what shipped, what
-> each story and box was checked against, the follow-up tickets filed (by whom), each defect left
-> (component, measured fact, why it was not fixed here), and each open question with its options
-> and a recommendation. At close, set this issue `ready-for-human`, not `done`: the report is how
-> the open points are surfaced, and the owner closes it.
-
-Follow-up tickets that QA files are built by the loop like any other ticket. They get **no QA
-ticket of their own**, and QA does not run again on them, so the line ends after its follow-ups.
-
-QA's `**Blocked by:**` is the planned set; it stays frozen when agents file tickets later
-(tracker, *When a line is done*).
+Its *What to build* is: "Work this ticket as `docs/agents/qa.md` says", then the PRD user stories to
+walk, the roles, and any safety limit of this line (for example: never against production). Keep the
+recipe itself out of the ticket; `docs/agents/qa.md` is its one home. A repo without that file: write
+the same recipe into the ticket — findings of the whole line collected, checked on the main branch,
+grouped one ticket per PR, and a report for the owner.

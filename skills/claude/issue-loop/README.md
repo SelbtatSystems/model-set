@@ -439,6 +439,7 @@ All `issue-loop.sh` knobs above apply with the same defaults: `MAIN_MODEL` / `PR
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `CYCLE_MINUTES` | `30` | Build loop: wait when nothing is startable or the pipeline is full. All: wait after a cycle skipped because GitHub was unreachable |
+| `QA_MODEL` / `QA_EFFORT` | `fable` / `high` | Build loop: coordinator of the QA ticket (`NN-qa-*.md`); every other ticket runs on `MAIN_MODEL` |
 | `MAX_PIPELINE` | `4` | Build loop: skip a turn while more than this many PRs are queued, reviewing, reviewed or merging (parked PRs do not count) |
 | `BUILD_WAIT_MINUTES` | `0` | Build loop: wait after each successful build. `0` = the next cycle starts at once; the gate holds the builders back |
 | `MAX_FAILS` | `3` | Build loop: failed cycles in a row. Review and merge loops: inconclusive runs per PR (both stages together) before parking it |

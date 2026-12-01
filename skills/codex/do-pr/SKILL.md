@@ -159,8 +159,8 @@ diff is confirmed in scope.
    - Dismiss it with a one-line reason.
    - Route it through the tracker's *Filing gate* — only for a finding that existed before this
      diff. Patch it on the branch when a recorded decision or a best practice settles it and it lies
-     in code this PR changes (rules 1–2). Otherwise record it through rules 3–6, so it becomes a ticket
-     or a `FINDINGS.md` line, never dropped. A finding that existed before this diff never blocks the merge.
+     in code this PR changes (rules 1–2). Otherwise write it as a
+     `FINDINGS.md` line (rules 3–5), never dropped; file a ticket only in rule 6's emergencies. A finding that existed before this diff never blocks the merge.
     In the review stage fix such an older finding only when it is at most 15 product lines in a file this PR changes and is not pay, locks, auth or RLS. Make these fixes in the first round only; a finding from a recheck that is older than the PR is written down. The merge stage fixes none. List them in the PR comment under `Fixed on the way`.
 5. Smells, at most 3, not blocking: match the smell baseline of `skills/code-review/SKILL.md`
    against the product code the diff adds. List them in the PR comment under
